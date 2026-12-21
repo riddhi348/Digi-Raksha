@@ -1,41 +1,152 @@
-from fastapi import FastAPI, HTTPException, Depends, Header
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-import sqlite3
-from typing import Optional
-import os
+"""DigiRaksha backend.
+
+FastAPI + SQLite. Serves the static frontend and a JSON API under /api.
+
+Security model
+- Passwords: PBKDF2-HMAC-SHA256 with per-user salt.
+- Sessions: random bearer tokens; only a hash of the token is stored.
+- Files, saved passwords and notes are encrypted at rest (Fernet / AES-128-CBC + HMAC).
+- Every vault item belongs to a user id taken from the session, never from the request.
+
+Configuration (environment variables)
+  DIGIRAKSHA_DATA_DIR            where DB, uploads and key live (default ./data)
+  DIGIRAKSHA_SECRET_KEY          Fernet key (default: generated into DATA_DIR/secret.key)
+  DIGIRAKSHA_ADMIN_USERNAME      default "admin"
+  DIGIRAKSHA_ADMIN_PASSWORD      admin password (default: random, written to DATA_DIR/admin_password.txt)
+  DIGIRAKSHA_SESSION_TTL         user session seconds (default 7 days)
+  DIGIRAKSHA_ADMIN_SESSION_TTL   admin session seconds (default 1 hour)
+  DIGIRAKSHA_MAX_UPLOAD_MB       default 20
+  DIGIRAKSHA_CORS_ORIGINS        comma separated, default "*"
+  DIGIRAKSHA_HOST / DIGIRAKSHA_PORT
+"""
 import hashlib
+import hmac
+import mimetypes
+import os
+import re
 import secrets
+import sqlite3
 import time
+import uuid
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
 
-app = FastAPI(title="DigiRaksha Backend")
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-# Enable CORS for frontend
+BASE_DIR = Path(__file__).resolve().parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+DATA_DIR = Path(os.getenv("DIGIRAKSHA_DATA_DIR", BASE_DIR / "data"))
+UPLOAD_DIR = DATA_DIR / "uploads"
+DB_PATH = DATA_DIR / "digiraksha.db"
+for _d in (DATA_DIR, UPLOAD_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+SESSION_TTL = int(os.getenv("DIGIRAKSHA_SESSION_TTL", str(7 * 24 * 3600)))
+ADMIN_SESSION_TTL = int(os.getenv("DIGIRAKSHA_ADMIN_SESSION_TTL", "3600"))
+MAX_UPLOAD_BYTES = int(os.getenv("DIGIRAKSHA_MAX_UPLOAD_MB", "20")) * 1024 * 1024
+ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".txt", ".doc", ".docx"}
+INLINE_SAFE_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"}
+NOTE_EXPIRY = {"NEVER": None, "1H": 3600, "24H": 86400, "7D": 7 * 86400}
+
+app = FastAPI(title="DigiRaksha", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+
+_origins = [o.strip() for o in os.getenv("DIGIRAKSHA_CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_origins,
+    allow_credentials=False,  # we use Authorization headers, not cookies
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "digiraksha.db")
-ADMIN_SESSION_TTL_SECONDS = int(os.getenv("DIGIRAKSHA_ADMIN_SESSION_TTL", "3600"))
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
-def hash_secret(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+# --------------------------------------------------------------------------- crypto
+def _load_fernet() -> Fernet:
+    key = os.getenv("DIGIRAKSHA_SECRET_KEY")
+    if key:
+        return Fernet(key.encode())
+    key_file = DATA_DIR / "secret.key"
+    if not key_file.exists():
+        key_file.write_bytes(Fernet.generate_key())
+        try:
+            key_file.chmod(0o600)
+        except OSError:
+            pass
+    return Fernet(key_file.read_bytes().strip())
 
 
+fernet = _load_fernet()
+
+
+def enc_text(value: str) -> str:
+    return fernet.encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def dec_text(token: str) -> str:
+    try:
+        return fernet.decrypt(token.encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        raise HTTPException(status_code=500, detail="Could not decrypt data (wrong secret key?)")
+
+
+def hash_password(password: str, iterations: int = 200_000) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iterations).hex()
+    return f"pbkdf2${iterations}${salt}${digest}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, iterations, salt, digest = stored.split("$")
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(iterations)).hex()
+        return hmac.compare_digest(candidate, digest)
+    except (ValueError, TypeError):
+        return False
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------- admin config
 ADMIN_USERNAME = os.getenv("DIGIRAKSHA_ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD_HASH = os.getenv(
-    "DIGIRAKSHA_ADMIN_PASSWORD_HASH",
-    hash_secret(os.getenv("DIGIRAKSHA_ADMIN_PASSWORD", "admin123")),
-)
-admin_sessions = {}
-admin_audit_logs = []
+
+
+def _load_admin_password_hash() -> str:
+    env_pw = os.getenv("DIGIRAKSHA_ADMIN_PASSWORD")
+    if env_pw:
+        return hash_password(env_pw)
+    pw_file = DATA_DIR / "admin_password.txt"
+    if not pw_file.exists():
+        pw_file.write_text(secrets.token_urlsafe(12))
+        try:
+            pw_file.chmod(0o600)
+        except OSError:
+            pass
+        print(f"[DigiRaksha] Generated admin password -> {pw_file}  (username: {ADMIN_USERNAME})")
+    return hash_password(pw_file.read_text().strip())
+
+
+ADMIN_PASSWORD_HASH = _load_admin_password_hash()
+admin_sessions: dict = {}
+admin_audit_logs: list = []
 
 
 def append_admin_audit(action: str, actor: str, target: Optional[str] = None, status: str = "success"):
@@ -46,114 +157,82 @@ def append_admin_audit(action: str, actor: str, target: Optional[str] = None, st
         "target": target or "-",
         "status": status,
     })
-    del admin_audit_logs[50:]
+    del admin_audit_logs[200:]
 
-def get_db():
+
+# --------------------------------------------------------------------------- database
+def get_db() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
     return db
+
 
 def init_db():
     db = get_db()
-    cur = db.cursor()
-    cur.execute("""CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE,
-                password TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS documents (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT,
-                platform TEXT,
-                doc_name TEXT,
-                file_path TEXT)""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS credentials (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT,
-                account_type TEXT,
-                account_username TEXT,
-                account_password TEXT)""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS medical_reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT,
-                report_name TEXT,
-                hospital TEXT,
-                file_path TEXT)""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS notes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT,
-                title TEXT,
-                content TEXT)""")
-
-    user_columns = [row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()]
-    if "created_at" not in user_columns:
-        cur.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
-        cur.execute(
-            "UPDATE users SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
-        )
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category TEXT NOT NULL DEFAULT 'Other',
+        name TEXT NOT NULL,
+        stored_name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS medical_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        hospital TEXT NOT NULL,
+        doctor TEXT NOT NULL DEFAULT '',
+        report_date TEXT NOT NULL DEFAULT '',
+        stored_name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS credentials (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_type TEXT NOT NULL,
+        account_username TEXT NOT NULL,
+        password_enc TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        content_enc TEXT NOT NULL,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL
+    );
+    """)
     db.commit()
     db.close()
 
-# Initialize DB on startup
+
 init_db()
 
-# Models
-class UserRegister(BaseModel):
-    username: str
-    password: str
 
-class UserLogin(BaseModel):
-    username: str
-    password: str
-
-class DocumentCreate(BaseModel):
-    username: str
-    platform: str = "Frontend"
-    doc_name: str
-    file_path: str = "Simulated Upload"
-
-class CredentialCreate(BaseModel):
-    username: str
-    account_type: str
-    account_username: str
-    account_password: str
-
-class MedicalCreate(BaseModel):
-    username: str
-    report_name: str
-    hospital: str = "General"
-    file_path: str = "Simulated Upload"
-
-class NoteCreate(BaseModel):
-    username: str
-    title: str
-    content: str
+def now() -> int:
+    return int(time.time())
 
 
-class AccountDelete(BaseModel):
-    username: str
-
-
-def cleanup_expired_admin_sessions():
-    now = time.time()
-    expired_tokens = [
-        token for token, session in admin_sessions.items()
-        if session["expires_at"] <= now
-    ]
-    for token in expired_tokens:
-        admin_sessions.pop(token, None)
-
-
-def create_admin_session(username: str) -> str:
-    cleanup_expired_admin_sessions()
-    token = secrets.token_urlsafe(32)
-    admin_sessions[token] = {
-        "username": username,
-        "expires_at": time.time() + ADMIN_SESSION_TTL_SECONDS,
-    }
-    return token
-
-
+# --------------------------------------------------------------------------- auth helpers
 def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -161,6 +240,38 @@ def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     if scheme.lower() != "bearer" or not token:
         return None
     return token.strip()
+
+
+class CurrentUser(dict):
+    @property
+    def id(self) -> int:
+        return self["id"]
+
+
+def require_user(authorization: Optional[str] = Header(default=None)) -> CurrentUser:
+    token = extract_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Please sign in")
+    db = get_db()
+    try:
+        db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
+        row = db.execute(
+            "SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id "
+            "WHERE s.token_hash = ? AND s.expires_at > ?",
+            (token_hash(token), now()),
+        ).fetchone()
+        db.commit()
+    finally:
+        db.close()
+    if not row:
+        raise HTTPException(status_code=401, detail="Session expired, please sign in again")
+    return CurrentUser(id=row["id"], username=row["username"])
+
+
+def cleanup_expired_admin_sessions():
+    t = time.time()
+    for token in [k for k, v in admin_sessions.items() if v["expires_at"] <= t]:
+        admin_sessions.pop(token, None)
 
 
 def require_admin_session(authorization: Optional[str] = Header(default=None)):
@@ -171,57 +282,433 @@ def require_admin_session(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Admin authentication required")
     return session
 
-# Endpoints
-@app.post("/register")
-def register(user: UserRegister):
-    username = user.username.strip()
-    if username == ADMIN_USERNAME:
-        raise HTTPException(status_code=400, detail="This username is reserved")
 
+# Simple in-memory brute-force protection: 5 failures -> 5 minute lockout
+_failures: dict = {}
+MAX_FAILURES, LOCKOUT_SECONDS = 5, 300
+
+
+def _fail_key(request: Request, username: str) -> str:
+    ip = request.client.host if request.client else "?"
+    return f"{ip}|{username.lower()}"
+
+
+def check_lockout(key: str):
+    entry = _failures.get(key)
+    if entry and entry["count"] >= MAX_FAILURES:
+        if time.time() < entry["until"]:
+            raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in a few minutes.")
+        _failures.pop(key, None)
+
+
+def record_failure(key: str):
+    entry = _failures.setdefault(key, {"count": 0, "until": 0})
+    entry["count"] += 1
+    entry["until"] = time.time() + LOCKOUT_SECONDS
+
+
+# --------------------------------------------------------------------------- models
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class CredentialCreate(BaseModel):
+    account_type: str = Field(min_length=1, max_length=120)
+    account_username: str = Field(min_length=1, max_length=254)
+    account_password: str = Field(min_length=1, max_length=512)
+
+
+class NoteCreate(BaseModel):
+    title: str = Field(default="Untitled note", max_length=200)
+    content: str = Field(min_length=1, max_length=20000)
+    auto_destruct: str = "NEVER"
+
+
+class AccountDelete(BaseModel):
+    password: str
+
+
+# --------------------------------------------------------------------------- auth endpoints
+def _issue_session(db: sqlite3.Connection, user_id: int) -> str:
+    token = secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+        (token_hash(token), user_id, now() + SESSION_TTL),
+    )
+    return token
+
+
+@app.post("/api/register")
+def register(body: Credentials):
+    username = body.username.strip().lower()
+    if username == ADMIN_USERNAME.lower():
+        raise HTTPException(status_code=400, detail="This username is reserved")
+    if not EMAIL_RE.match(username):
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    if len(body.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     db = get_db()
-    cur = db.cursor()
     try:
-        cur.execute("INSERT INTO users (username, password) VALUES (?, ?)", (username, user.password))
+        db.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+            (username, hash_password(body.password), now()),
+        )
         db.commit()
-        return {"message": "Registration successful"}
     except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Username already exists")
+        raise HTTPException(status_code=400, detail="An account with this email already exists")
     finally:
         db.close()
+    return {"message": "Registration successful"}
 
-@app.post("/login")
-def login(user: UserLogin):
-    username = user.username.strip()
+
+@app.post("/api/login")
+def login(body: Credentials, request: Request):
+    username = body.username.strip().lower()
+    key = _fail_key(request, username)
+    check_lockout(key)
     db = get_db()
-    cur = db.cursor()
-    cur.execute("SELECT * FROM users WHERE username=? AND password=?", (username, user.password))
-    rec = cur.fetchone()
+    try:
+        row = db.execute("SELECT id, password_hash FROM users WHERE username = ?", (username,)).fetchone()
+        if not row or not verify_password(body.password, row["password_hash"]):
+            record_failure(key)
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+        _failures.pop(key, None)
+        token = _issue_session(db, row["id"])
+        db.commit()
+    finally:
+        db.close()
+    return {"message": "Login successful", "role": "user", "username": username, "token": token}
+
+
+@app.post("/api/logout")
+def logout(authorization: Optional[str] = Header(default=None)):
+    token = extract_bearer_token(authorization)
+    if token:
+        db = get_db()
+        db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
+        db.commit()
+        db.close()
+    return {"message": "Signed out"}
+
+
+@app.get("/api/me")
+def me(user: CurrentUser = Depends(require_user)):
+    return {"username": user["username"]}
+
+
+@app.post("/api/account/delete")
+def delete_account(body: AccountDelete, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    try:
+        row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
+        if not row or not verify_password(body.password, row["password_hash"]):
+            raise HTTPException(status_code=403, detail="Incorrect password")
+        _purge_user(db, user.id)
+        db.commit()
+    finally:
+        db.close()
+    return {"message": "Account deleted successfully"}
+
+
+def _purge_user(db: sqlite3.Connection, user_id: int):
+    for table in ("documents", "medical_reports"):
+        for r in db.execute(f"SELECT stored_name FROM {table} WHERE user_id = ?", (user_id,)).fetchall():
+            _remove_file(r["stored_name"])
+    db.execute("DELETE FROM users WHERE id = ?", (user_id,))  # cascades to everything else
+
+
+# --------------------------------------------------------------------------- file helpers
+def _remove_file(stored_name: str):
+    try:
+        (UPLOAD_DIR / stored_name).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+async def _save_upload(file: UploadFile) -> dict:
+    original = Path(file.filename or "file").name
+    ext = Path(original).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"File type {ext or '(none)'} is not allowed")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"File is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty")
+    stored_name = uuid.uuid4().hex + ".enc"
+    (UPLOAD_DIR / stored_name).write_bytes(fernet.encrypt(data))
+    mime = mimetypes.guess_type(original)[0] or "application/octet-stream"
+    return {"name": original, "stored_name": stored_name, "mime": mime, "size": len(data)}
+
+
+def _file_response(row: sqlite3.Row, inline: bool) -> Response:
+    path = UPLOAD_DIR / row["stored_name"]
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File is missing on the server")
+    try:
+        data = fernet.decrypt(path.read_bytes())
+    except InvalidToken:
+        raise HTTPException(status_code=500, detail="Could not decrypt file (wrong secret key?)")
+    safe_inline = inline and row["mime"] in INLINE_SAFE_TYPES
+    disposition = "inline" if safe_inline else "attachment"
+    headers = {"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(row['name'])}"}
+    media_type = row["mime"] if safe_inline else "application/octet-stream"
+    return Response(content=data, media_type=media_type, headers=headers)
+
+
+def _doc_dict(r: sqlite3.Row) -> dict:
+    return {k: r[k] for k in r.keys() if k not in ("user_id", "stored_name")}
+
+
+# --------------------------------------------------------------------------- documents
+@app.get("/api/documents")
+def list_documents(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    rows = db.execute("SELECT * FROM documents WHERE user_id = ? ORDER BY id DESC", (user.id,)).fetchall()
     db.close()
-    
-    if rec:
-        return {"message": "Login successful", "role": "user", "username": username}
-    else:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+    return [_doc_dict(r) for r in rows]
 
 
-@app.post("/admin/login")
-def admin_login(user: UserLogin):
-    username = user.username.strip()
-    if username != ADMIN_USERNAME or hash_secret(user.password) != ADMIN_PASSWORD_HASH:
+@app.post("/api/documents")
+async def add_document(
+    file: UploadFile = File(...),
+    category: str = Form("Other"),
+    user: CurrentUser = Depends(require_user),
+):
+    saved = await _save_upload(file)
+    db = get_db()
+    db.execute(
+        "INSERT INTO documents (user_id, category, name, stored_name, mime, size, created_at) VALUES (?,?,?,?,?,?,?)",
+        (user.id, category.strip()[:60] or "Other", saved["name"], saved["stored_name"], saved["mime"], saved["size"], now()),
+    )
+    db.commit()
+    db.close()
+    return {"message": "Document uploaded"}
+
+
+@app.get("/api/documents/{item_id}/download")
+def download_document(item_id: int, inline: bool = False, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    row = db.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (item_id, user.id)).fetchone()
+    db.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return _file_response(row, inline)
+
+
+@app.delete("/api/documents/{item_id}")
+def delete_document(item_id: int, user: CurrentUser = Depends(require_user)):
+    return _delete_file_item("documents", item_id, user)
+
+
+def _delete_file_item(table: str, item_id: int, user: CurrentUser):
+    db = get_db()
+    row = db.execute(f"SELECT stored_name FROM {table} WHERE id = ? AND user_id = ?", (item_id, user.id)).fetchone()
+    if not row:
+        db.close()
+        raise HTTPException(status_code=404, detail="Item not found")
+    db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+    db.commit()
+    db.close()
+    _remove_file(row["stored_name"])
+    return {"message": "Deleted"}
+
+
+# --------------------------------------------------------------------------- medical reports
+@app.get("/api/medical")
+def list_medical(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    rows = db.execute("SELECT * FROM medical_reports WHERE user_id = ? ORDER BY id DESC", (user.id,)).fetchall()
+    db.close()
+    return [_doc_dict(r) for r in rows]
+
+
+@app.post("/api/medical")
+async def add_medical(
+    file: UploadFile = File(...),
+    hospital: str = Form(...),
+    doctor: str = Form(""),
+    report_date: str = Form(""),
+    user: CurrentUser = Depends(require_user),
+):
+    if not hospital.strip():
+        raise HTTPException(status_code=400, detail="Hospital / clinic name is required")
+    saved = await _save_upload(file)
+    db = get_db()
+    db.execute(
+        "INSERT INTO medical_reports (user_id, name, hospital, doctor, report_date, stored_name, mime, size, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (user.id, saved["name"], hospital.strip()[:150], doctor.strip()[:150], report_date.strip()[:20],
+         saved["stored_name"], saved["mime"], saved["size"], now()),
+    )
+    db.commit()
+    db.close()
+    return {"message": "Medical report uploaded"}
+
+
+@app.get("/api/medical/{item_id}/download")
+def download_medical(item_id: int, inline: bool = False, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    row = db.execute("SELECT * FROM medical_reports WHERE id = ? AND user_id = ?", (item_id, user.id)).fetchone()
+    db.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return _file_response(row, inline)
+
+
+@app.delete("/api/medical/{item_id}")
+def delete_medical(item_id: int, user: CurrentUser = Depends(require_user)):
+    return _delete_file_item("medical_reports", item_id, user)
+
+
+# --------------------------------------------------------------------------- credentials
+@app.get("/api/credentials")
+def list_credentials(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    rows = db.execute(
+        "SELECT id, account_type, account_username, created_at FROM credentials WHERE user_id = ? ORDER BY id DESC",
+        (user.id,),
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/credentials")
+def add_credential(body: CredentialCreate, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    db.execute(
+        "INSERT INTO credentials (user_id, account_type, account_username, password_enc, created_at) VALUES (?,?,?,?,?)",
+        (user.id, body.account_type.strip(), body.account_username.strip(), enc_text(body.account_password), now()),
+    )
+    db.commit()
+    db.close()
+    return {"message": "Credential saved"}
+
+
+@app.get("/api/credentials/{item_id}/reveal")
+def reveal_credential(item_id: int, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    row = db.execute("SELECT password_enc FROM credentials WHERE id = ? AND user_id = ?", (item_id, user.id)).fetchone()
+    db.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Credential not found")
+    return {"password": dec_text(row["password_enc"])}
+
+
+@app.delete("/api/credentials/{item_id}")
+def delete_credential(item_id: int, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    cur = db.execute("DELETE FROM credentials WHERE id = ? AND user_id = ?", (item_id, user.id))
+    db.commit()
+    db.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Credential not found")
+    return {"message": "Deleted"}
+
+
+# --------------------------------------------------------------------------- notes
+def _purge_expired_notes(db: sqlite3.Connection):
+    db.execute("DELETE FROM notes WHERE expires_at IS NOT NULL AND expires_at <= ?", (now(),))
+    db.commit()
+
+
+@app.get("/api/notes")
+def list_notes(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    _purge_expired_notes(db)
+    rows = db.execute("SELECT * FROM notes WHERE user_id = ? ORDER BY id DESC", (user.id,)).fetchall()
+    db.close()
+    return [
+        {"id": r["id"], "title": r["title"], "content": dec_text(r["content_enc"]),
+         "expires_at": r["expires_at"], "created_at": r["created_at"]}
+        for r in rows
+    ]
+
+
+@app.post("/api/notes")
+def add_note(body: NoteCreate, user: CurrentUser = Depends(require_user)):
+    if body.auto_destruct not in NOTE_EXPIRY:
+        raise HTTPException(status_code=400, detail="Invalid auto-destruct option")
+    ttl = NOTE_EXPIRY[body.auto_destruct]
+    db = get_db()
+    db.execute(
+        "INSERT INTO notes (user_id, title, content_enc, expires_at, created_at) VALUES (?,?,?,?,?)",
+        (user.id, body.title.strip() or "Untitled note", enc_text(body.content), now() + ttl if ttl else None, now()),
+    )
+    db.commit()
+    db.close()
+    return {"message": "Note saved"}
+
+
+@app.delete("/api/notes/{item_id}")
+def delete_note(item_id: int, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    cur = db.execute("DELETE FROM notes WHERE id = ? AND user_id = ?", (item_id, user.id))
+    db.commit()
+    db.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Note not found")
+    return {"message": "Deleted"}
+
+
+# --------------------------------------------------------------------------- dashboard
+@app.get("/api/stats")
+def get_stats(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    _purge_expired_notes(db)
+    count = lambda t: db.execute(f"SELECT COUNT(*) FROM {t} WHERE user_id = ?", (user.id,)).fetchone()[0]
+    out = {
+        "documents": count("documents"),
+        "credentials": count("credentials"),
+        "medical_reports": count("medical_reports"),
+        "notes": count("notes"),
+    }
+    db.close()
+    return out
+
+
+@app.get("/api/activity")
+def recent_activity(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    _purge_expired_notes(db)
+    rows = db.execute(
+        """
+        SELECT * FROM (
+          SELECT 'document' AS kind, name AS title, created_at FROM documents WHERE user_id = :u
+          UNION ALL SELECT 'medical', name, created_at FROM medical_reports WHERE user_id = :u
+          UNION ALL SELECT 'credential', account_type, created_at FROM credentials WHERE user_id = :u
+          UNION ALL SELECT 'note', title, created_at FROM notes WHERE user_id = :u
+        ) ORDER BY created_at DESC LIMIT 8
+        """,
+        {"u": user.id},
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- admin
+@app.post("/api/admin/login")
+def admin_login(body: Credentials, request: Request):
+    username = body.username.strip()
+    key = _fail_key(request, "admin:" + username)
+    check_lockout(key)
+    if username != ADMIN_USERNAME or not verify_password(body.password, ADMIN_PASSWORD_HASH):
+        record_failure(key)
         append_admin_audit("admin_login", username or "unknown", status="failed")
         raise HTTPException(status_code=401, detail="Invalid admin credentials")
-
-    token = create_admin_session(username)
+    _failures.pop(key, None)
+    cleanup_expired_admin_sessions()
+    token = secrets.token_urlsafe(32)
+    admin_sessions[token] = {"username": username, "expires_at": time.time() + ADMIN_SESSION_TTL}
     append_admin_audit("admin_login", username)
-    return {
-        "message": "Admin login successful",
-        "role": "admin",
-        "username": username,
-        "token": token,
-    }
+    return {"message": "Admin login successful", "role": "admin", "username": username, "token": token}
 
 
-@app.get("/admin/session")
+@app.get("/api/admin/session")
 def get_admin_session(session=Depends(require_admin_session)):
     return {
         "authenticated": True,
@@ -230,183 +717,82 @@ def get_admin_session(session=Depends(require_admin_session)):
     }
 
 
-@app.post("/admin/logout")
+@app.post("/api/admin/logout")
 def admin_logout(authorization: Optional[str] = Header(default=None)):
     token = extract_bearer_token(authorization)
-    session = admin_sessions.get(token or "")
-    if token:
-        admin_sessions.pop(token, None)
+    session = admin_sessions.pop(token or "", None)
     if session:
         append_admin_audit("admin_logout", session["username"])
     return {"message": "Admin session ended"}
 
-@app.get("/stats/{username}")
-def get_stats(username: str):
-    db = get_db()
-    cur = db.cursor()
-    
-    cur.execute("SELECT COUNT(*) FROM documents WHERE username=?", (username,))
-    docs = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM credentials WHERE username=?", (username,))
-    creds = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM medical_reports WHERE username=?", (username,))
-    meds = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM notes WHERE username=?", (username,))
-    notes = cur.fetchone()[0]
-    
-    db.close()
-    return {
-        "documents": docs,
-        "credentials": creds,
-        "medical_reports": meds,
-        "notes": notes
-    }
 
-@app.post("/documents/add")
-def add_document(doc: DocumentCreate):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("INSERT INTO documents (username, platform, doc_name, file_path) VALUES (?, ?, ?, ?)",
-                (doc.username, doc.platform, doc.doc_name, doc.file_path))
-    db.commit()
-    db.close()
-    return {"message": "Document added successfully"}
-
-@app.post("/credentials/add")
-def add_credential(cred: CredentialCreate):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("INSERT INTO credentials (username, account_type, account_username, account_password) VALUES (?, ?, ?, ?)",
-                (cred.username, cred.account_type, cred.account_username, cred.account_password))
-    db.commit()
-    db.close()
-    return {"message": "Credential added successfully"}
-
-@app.post("/medical/add")
-def add_medical(med: MedicalCreate):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("INSERT INTO medical_reports (username, report_name, hospital, file_path) VALUES (?, ?, ?, ?)",
-                (med.username, med.report_name, med.hospital, med.file_path))
-    db.commit()
-    db.close()
-    return {"message": "Medical report added successfully"}
-
-@app.post("/notes/add")
-def add_note(note: NoteCreate):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("INSERT INTO notes (username, title, content) VALUES (?, ?, ?)",
-                (note.username, note.title, note.content))
-    db.commit()
-    db.close()
-    return {"message": "Note added successfully"}
-
-
-@app.post("/account/delete")
-def delete_account(account: AccountDelete):
-    db = get_db()
-    cur = db.cursor()
-    cur.execute("DELETE FROM documents WHERE username=?", (account.username,))
-    cur.execute("DELETE FROM credentials WHERE username=?", (account.username,))
-    cur.execute("DELETE FROM medical_reports WHERE username=?", (account.username,))
-    cur.execute("DELETE FROM notes WHERE username=?", (account.username,))
-    cur.execute("DELETE FROM users WHERE username=?", (account.username,))
-    deleted = cur.rowcount
-    db.commit()
-    db.close()
-
-    if deleted == 0:
-        raise HTTPException(status_code=404, detail="Account not found")
-
-    return {"message": "Account deleted successfully"}
-
-@app.get("/admin/stats")
+@app.get("/api/admin/stats")
 def get_admin_stats(session=Depends(require_admin_session)):
     db = get_db()
-    cur = db.cursor()
-    
-    cur.execute("SELECT COUNT(*) FROM users")
-    users = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM documents")
-    docs = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM credentials")
-    creds = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM medical_reports")
-    meds = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM notes")
-    notes = cur.fetchone()[0]
-    
-    db.close()
-    
-    return {
-        "total_users": users,
+    count = lambda t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+    docs, meds = count("documents"), count("medical_reports")
+    out = {
+        "total_users": count("users"),
         "total_documents": docs,
-        "total_credentials": creds,
+        "total_credentials": count("credentials"),
         "total_medical": meds,
-        "total_notes": notes,
-        "storage_utilization": min(100, (docs + meds) * 2) # Simulated percentage
+        "total_notes": count("notes"),
+        "storage_utilization": min(100, (docs + meds) * 2),
     }
+    db.close()
+    return out
 
-@app.get("/admin/users")
+
+@app.get("/api/admin/users")
 def get_admin_users(session=Depends(require_admin_session)):
     db = get_db()
-    cur = db.cursor()
-    cur.execute(
-        "SELECT id, username, COALESCE(created_at, CURRENT_TIMESTAMP) AS created_at "
-        "FROM users ORDER BY id DESC"
-    )
-    users = [dict(row) for row in cur.fetchall()]
+    rows = db.execute("SELECT id, username, created_at FROM users ORDER BY id DESC").fetchall()
     db.close()
-    return users
+    return [
+        {"id": r["id"], "username": r["username"],
+         "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["created_at"]))}
+        for r in rows
+    ]
 
 
-@app.delete("/admin/users/{username}")
+@app.delete("/api/admin/users/{username}")
 def admin_delete_user(username: str, session=Depends(require_admin_session)):
-    if username == ADMIN_USERNAME:
-        raise HTTPException(status_code=400, detail="The admin account cannot be deleted")
-
     db = get_db()
-    cur = db.cursor()
-    cur.execute("DELETE FROM documents WHERE username=?", (username,))
-    cur.execute("DELETE FROM credentials WHERE username=?", (username,))
-    cur.execute("DELETE FROM medical_reports WHERE username=?", (username,))
-    cur.execute("DELETE FROM notes WHERE username=?", (username,))
-    cur.execute("DELETE FROM users WHERE username=?", (username,))
-    deleted = cur.rowcount
-    db.commit()
-    db.close()
-
-    if deleted == 0:
+    row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    if not row:
+        db.close()
         append_admin_audit("delete_user", session["username"], username, status="failed")
         raise HTTPException(status_code=404, detail="User not found")
-
+    _purge_user(db, row["id"])
+    db.commit()
+    db.close()
     append_admin_audit("delete_user", session["username"], username)
     return {"message": "User deleted successfully"}
 
 
-@app.get("/admin/logs")
+@app.get("/api/admin/logs")
 def get_admin_logs(session=Depends(require_admin_session)):
     return admin_audit_logs
 
-# Serve the static HTML files directly from the root
+
+# --------------------------------------------------------------------------- frontend
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.get("/")
 def read_root():
-    return FileResponse('homepage.html')
+    return FileResponse(FRONTEND_DIR / "homepage.html")
 
-app.mount("/", StaticFiles(directory=".", html=True), name="static")
+
+app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="static")
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.getenv("DIGIRAKSHA_HOST", "127.0.0.1")
-    port = int(os.getenv("DIGIRAKSHA_PORT", "8000"))
+    # Render/Railway/Heroku style hosts provide PORT and need 0.0.0.0
+    port = int(os.getenv("DIGIRAKSHA_PORT") or os.getenv("PORT") or "8000")
+    host = os.getenv("DIGIRAKSHA_HOST") or ("0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
     uvicorn.run("backend:app", host=host, port=port)

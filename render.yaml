@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: digiraksha
+    runtime: python
+    plan: starter            # persistent disks need a paid plan
+    buildCommand: pip install -r requirements.txt
+    startCommand: python backend.py
+    healthCheckPath: /api/health
+    disk:
+      name: digiraksha-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DIGIRAKSHA_DATA_DIR
+        value: /data
+      - key: DIGIRAKSHA_SECRET_KEY
+        sync: false           # set in dashboard
+      - key: DIGIRAKSHA_ADMIN_USERNAME
+        sync: false
+      - key: DIGIRAKSHA_ADMIN_PASSWORD
+        sync: false

@@ -1,59 +1,58 @@
-Digital Vault
-=============
+# DigiRaksha
 
-Digital Vault is a small web-based personal records manager for storing and viewing documents, notes, and medical reports. This repository contains the static frontend pages and a minimal Python backend used for authentication and serving data.
+A self-hosted personal vault for **documents, medical reports, saved logins and secure notes**.
+Everything sensitive is encrypted on the server before it is stored.
 
-Features
---------
-- User signup / signin pages
-- Simple dashboard views for users and admins
-- Pages for documents, notes, and medical reports
-- Minimal Python backend for authentication and basic data handling
+## Features
+- Sign up / sign in (passwords hashed with PBKDF2, login rate-limited)
+- **Documents & medical reports**: real file upload, view, download, delete (files encrypted at rest)
+- **Credentials**: saved passwords encrypted at rest, hidden by default, reveal/copy on demand, built-in password generator
+- **Secure notes**: encrypted, with optional auto-destruct (1 hour / 24 hours / 7 days)
+- Dashboard with live counts and recent activity
+- Admin panel: user list, delete users, audit log
+- Each user can only ever see their own data
 
-Repository structure
---------------------
-- `backend.py` - Python backend entry point (API/auth logic)
-- `app.js` - Frontend JavaScript for client-side behavior
-- `requirements.txt` - Python dependencies
-- `signup.html`, `signin.html`, `login.html`, `logout.html` - auth pages
-- `user dashboard.html`, `admin dashboard.html` - dashboards
-- `documents.html`, `notes.html`, `medical reports.html` - content pages
-- `credentials.html`, `user profile.html` - user account pages
+## Run locally
+Needs Python 3.9+.
 
-Quick start
------------
-Prerequisites: Python 3.8+ and pip.
-
-1. Create and activate a virtual environment (recommended):
-
+```bash
+./run-local.sh          # Linux / macOS
+# Windows: double-click run-local.ps1 (or: py -m venv .venv ; .venv\Scripts\pip install -r requirements.txt ; .venv\Scripts\python backend.py)
 ```
-python -m venv .venv
-.
+Open http://127.0.0.1:8000
+
+On first start the server generates:
+- `data/secret.key`: the encryption key. **Back it up**: without it, stored files/notes/passwords cannot be decrypted.
+- `data/admin_password.txt`: the admin password (username `admin`), sign in at `/admin-signin.html`.
+
+## Docker
+```bash
+docker build -t digiraksha .
+docker run -p 8000:8000 -v digiraksha-data:/data \
+  -e DIGIRAKSHA_ADMIN_PASSWORD='choose-a-strong-one' digiraksha
+```
+For production put it behind HTTPS (Caddy / nginx / Render / Railway etc.) and keep `/data` on a persistent disk.
+Serverless hosts such as Vercel are **not** suitable (no persistent disk for SQLite + uploads).
+
+## Configuration (environment variables)
+| Variable | Default | Meaning |
+|---|---|---|
+| `DIGIRAKSHA_DATA_DIR` | `./data` | DB, encrypted uploads, key |
+| `DIGIRAKSHA_SECRET_KEY` | generated | Fernet key (`python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"`) |
+| `DIGIRAKSHA_ADMIN_USERNAME` / `DIGIRAKSHA_ADMIN_PASSWORD` | `admin` / random | Admin login |
+| `DIGIRAKSHA_SESSION_TTL` | 7 days | User session length (seconds) |
+| `DIGIRAKSHA_MAX_UPLOAD_MB` | 20 | Upload limit |
+| `DIGIRAKSHA_CORS_ORIGINS` | `*` | Comma-separated allowed origins |
+| `DIGIRAKSHA_HOST` / `DIGIRAKSHA_PORT` | `127.0.0.1` / `8000` | Bind address |
+
+## Project layout
+```
+backend.py        FastAPI app + API (/api/...) + serves frontend/
+frontend/         static pages (HTML/CSS/JS); vault.js = vault UI, app.js = auth/admin/theme
+tests/            API tests  ->  pip install -r requirements-dev.txt && pytest
 ```
 
-On Windows (PowerShell):
-
-```
-.venv\Scripts\Activate.ps1
-```
-
-2. Install dependencies:
-
-```
-pip install -r requirements.txt
-```
-
-3. Run the backend server:
-
-```
-python backend.py
-```
-
-4. Open the frontend in your browser by opening `homepage.html` (or `login.html`). The frontend is static HTML/JS and can be opened directly or served via a static server.
-
-Notes & Security
-----------------
-- This project contains example pages and a minimal backend; do not use it in production without adding proper authentication, encryption (TLS), and secure storage for credentials.
-- Remove or secure any hard-coded credentials before sharing or deploying.
-
-
+## Known limitations / ideas
+- Encryption is server-side: the server operator holds the key. True zero-knowledge (client-side encryption) would be a larger redesign.
+- No password reset / email verification yet.
+- Admin sessions and rate-limit counters are in memory (reset on restart).
