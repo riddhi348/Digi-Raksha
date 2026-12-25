@@ -6,10 +6,13 @@ from fastapi.testclient import TestClient
 import backend
 
 c = TestClient(backend.app)
+CODES = {}
 
 
 def signup(email, pw="password123"):
-    assert c.post("/api/register", json={"username": email, "password": pw}).status_code == 200
+    r = c.post("/api/register", json={"username": email, "password": pw})
+    assert r.status_code == 200 and len(r.json()["recovery_code"]) == 19
+    CODES[email] = r.json()["recovery_code"]
     r = c.post("/api/login", json={"username": email, "password": pw})
     assert r.status_code == 200
     return {"Authorization": "Bearer " + r.json()["token"]}
@@ -52,17 +55,18 @@ def test_flow():
     assert c.get(f"/api/credentials/{cid}/reveal", headers=b).status_code == 404
     raw = backend.get_db().execute("select password_enc from credentials").fetchone()[0]
     assert "hunter2" not in raw
-    # notes + auto destruct
-    c.post("/api/notes", headers=a, json={"title": "t", "content": "hello", "auto_destruct": "1H"})
-    c.post("/api/notes", headers=a, json={"title": "t2", "content": "bye", "auto_destruct": "NEVER"})
-    assert len(c.get("/api/notes", headers=a).json()) == 2
-    db = backend.get_db(); db.execute("update notes set expires_at = 1 where title='t'"); db.commit()
-    assert [n["title"] for n in c.get("/api/notes", headers=a).json()] == ["t2"]
-    assert c.post("/api/notes", headers=a, json={"content": "x", "auto_destruct": "BAD"}).status_code == 400
+    # notes
+    c.post("/api/notes", headers=a, json={"title": "t", "content": "hello"})
+    c.post("/api/notes", headers=a, json={"title": "t2", "content": "bye"})
+    assert [n["title"] for n in c.get("/api/notes", headers=a).json()] == ["t2", "t"]
+    nid = c.get("/api/notes", headers=a).json()[0]["id"]
+    assert c.delete(f"/api/notes/{nid}", headers=b).status_code == 404
+    assert c.delete(f"/api/notes/{nid}", headers=a).status_code == 200
+    c.post("/api/notes", headers=a, json={"title": "t3", "content": "again"})
     # stats / activity
-    assert c.get("/api/stats", headers=a).json() == {"documents": 1, "credentials": 1, "medical_reports": 1, "notes": 1}
+    assert c.get("/api/stats", headers=a).json() == {"documents": 1, "credentials": 1, "medical_reports": 1, "notes": 2}
     assert c.get("/api/stats", headers=b).json()["documents"] == 0
-    assert len(c.get("/api/activity", headers=a).json()) == 4
+    assert len(c.get("/api/activity", headers=a).json()) == 5
     # logout invalidates
     assert c.post("/api/logout", headers=b).status_code == 200
     assert c.get("/api/stats", headers=b).status_code == 401
@@ -90,3 +94,50 @@ def test_admin_and_lockout_and_static():
     assert c.get("/backend.py").status_code == 404
     assert c.get("/data/digiraksha.db").status_code == 404
     assert c.get("/digiraksha.db").status_code == 404
+
+
+def test_forgot_password_with_recovery_code():
+    h = signup("f@example.com")
+    code = CODES["f@example.com"]
+    new = {"username": "f@example.com", "recovery_code": code, "new_password": "brand-new-pass"}
+    # wrong code / unknown user give the same error
+    assert c.post("/api/forgot-password", json={**new, "recovery_code": "AAAA-BBBB-CCCC-DDDD"}).status_code == 400
+    assert c.post("/api/forgot-password", json={**new, "username": "nobody@example.com"}).status_code == 400
+    assert c.post("/api/forgot-password", json={**new, "new_password": "short"}).status_code == 400
+    # works (case/dash insensitive), kills old sessions, rotates code
+    r = c.post("/api/forgot-password", json={**new, "recovery_code": code.lower().replace("-", " ")})
+    assert r.status_code == 200 and r.json()["recovery_code"] != code
+    assert c.get("/api/stats", headers=h).status_code == 401
+    assert c.post("/api/login", json={"username": "f@example.com", "password": "password123"}).status_code == 401
+    assert c.post("/api/login", json={"username": "f@example.com", "password": "brand-new-pass"}).status_code == 200
+    # old code is now dead
+    assert c.post("/api/forgot-password", json=new).status_code == 400
+    # regenerate while logged in
+    h2 = {"Authorization": "Bearer " + c.post("/api/login", json={"username": "f@example.com", "password": "brand-new-pass"}).json()["token"]}
+    assert c.post("/api/account/recovery-code", headers=h2, json={"password": "wrong"}).status_code == 403
+    fresh = c.post("/api/account/recovery-code", headers=h2, json={"password": "brand-new-pass"}).json()["recovery_code"]
+    assert c.post("/api/forgot-password", json={**new, "recovery_code": fresh, "new_password": "another-pass-1"}).status_code == 200
+
+
+def test_profile_and_avatar():
+    h = signup("p@example.com")
+    assert c.get("/api/profile", headers=h).json()["full_name"] == ""
+    r = c.put("/api/profile", headers=h, json={"full_name": "Riddhi", "phone": "999", "dob": "2000-01-01", "address": "Kanpur"})
+    assert r.status_code == 200 and r.json()["full_name"] == "Riddhi" and r.json()["updated_at"]
+    img = "data:image/jpeg;base64,/9j/4AAQ"
+    assert c.put("/api/profile/avatar", headers=h, json={"data_url": img}).status_code == 200
+    assert c.get("/api/profile", headers=h).json()["avatar"] == img
+    assert c.put("/api/profile/avatar", headers=h, json={"data_url": "data:text/html;base64,PHNjcmlwdD4="}).status_code == 400
+    assert c.put("/api/profile/avatar", headers=h, json={"data_url": "javascript:alert(1)"}).status_code == 400
+    assert c.delete("/api/profile/avatar", headers=h).json()["avatar"] == ""
+    assert c.get("/api/profile").status_code == 401
+
+
+def test_admin_reset_password():
+    signup("r@example.com")
+    t = c.post("/api/admin/login", json={"username": "admin", "password": "adminpass-test"}).json()["token"]
+    h = {"Authorization": "Bearer " + t}
+    assert c.post("/api/admin/users/ghost@example.com/reset-password", headers=h).status_code == 404
+    assert c.post("/api/admin/users/r@example.com/reset-password").status_code == 401
+    temp = c.post("/api/admin/users/r@example.com/reset-password", headers=h).json()["temporary_password"]
+    assert c.post("/api/login", json={"username": "r@example.com", "password": temp}).status_code == 200

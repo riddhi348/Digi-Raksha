@@ -85,7 +85,7 @@
       <button onclick="toggleDarkMode()" class="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-accent/10 transition-colors border border-primary/8 dark:border-accent/8">
         <span class="material-symbols-rounded text-secondary dark:text-accent text-lg">dark_mode</span>
       </button>
-      <div class="w-9 h-9 rounded-xl flex items-center justify-center font-black text-sm text-white cursor-pointer" style="background:linear-gradient(135deg,var(--secondary),var(--primary))">U</div>
+      <div class="w-9 h-9 rounded-xl flex items-center justify-center font-black text-sm text-white cursor-pointer" id="profile-initial" title="My profile" onclick="navigateTo('user profile.html')" style="background:linear-gradient(135deg,var(--secondary),var(--primary))">U</div>
     </div>
   </header>
 
@@ -171,6 +171,7 @@
 </div>
 
 <script src="app.js"></script>
+<script src="mobile-nav.js"></script>
 <script src="vault.js"></script>
 <script>document.addEventListener('DOMContentLoaded', initDashboard);</script>
 </body>

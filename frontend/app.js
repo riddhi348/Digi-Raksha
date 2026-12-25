@@ -194,7 +194,70 @@ let adminCurrentPage = 1;
 let adminDirectoryFilterMode = 'all';
 let adminLogs = [];
 
-const PROFILE_STORAGE_PREFIX = 'digirakshaProfile:';
+
+
+// ---------------------------------------------------------------- recovery code popup
+function showRecoveryCodeModal(code, onDone, title) {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;';
+    overlay.innerHTML = `
+      <div style="background:var(--card-light,#fff);color:#0b2a1f;max-width:440px;width:100%;border-radius:20px;padding:28px;font-family:'Plus Jakarta Sans',sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+        <h3 style="font-size:20px;font-weight:900;margin:0 0 6px">${escapeHtml(title || 'Your recovery code')}</h3>
+        <p style="font-size:14px;margin:0 0 16px;color:#4b6358">Save this code now. If you forget your password, it is the <b>only way</b> to get back in. It is shown only once.</p>
+        <div id="rc-code" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:22px;font-weight:800;letter-spacing:1px;text-align:center;padding:16px;border-radius:14px;background:#eaf7f0;border:2px dashed #2f9e6e;user-select:all">${escapeHtml(code)}</div>
+        <div style="display:flex;gap:10px;margin-top:14px">
+          <button id="rc-copy" type="button" style="flex:1;padding:11px;border-radius:12px;border:1px solid #2f9e6e;background:transparent;font-weight:700;cursor:pointer;color:#0b2a1f">Copy</button>
+          <button id="rc-save" type="button" style="flex:1;padding:11px;border-radius:12px;border:1px solid #2f9e6e;background:transparent;font-weight:700;cursor:pointer;color:#0b2a1f">Download .txt</button>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;margin:16px 0 12px;font-size:13px;cursor:pointer"><input id="rc-ok" type="checkbox"> I have saved my recovery code somewhere safe</label>
+        <button id="rc-done" type="button" disabled style="width:100%;padding:13px;border-radius:12px;border:none;background:#0b3d2b;color:#fff;font-weight:800;cursor:pointer;opacity:.5">Continue</button>
+      </div>`;
+    document.body.appendChild(overlay);
+    const $ = (id) => overlay.querySelector('#' + id);
+    $('rc-copy').onclick = async () => {
+        try { await navigator.clipboard.writeText(code); $('rc-copy').textContent = 'Copied!'; }
+        catch (e) { $('rc-copy').textContent = 'Select and copy it manually'; }
+    };
+    $('rc-save').onclick = () => {
+        const blob = new Blob([`DigiRaksha recovery code\n${code}\n\nKeep this file private.`], { type: 'text/plain' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = 'digiraksha-recovery-code.txt';
+        document.body.appendChild(a); a.click(); a.remove();
+    };
+    $('rc-ok').onchange = () => { $('rc-done').disabled = !$('rc-ok').checked; $('rc-done').style.opacity = $('rc-ok').checked ? '1' : '.5'; };
+    $('rc-done').onclick = () => { overlay.remove(); if (onDone) onDone(); };
+}
+
+async function handleForgotPassword(event) {
+    event.preventDefault();
+    const form = event.target;
+    const btn = form.querySelector('button[type="submit"]');
+    const email = form.querySelector('#email').value.trim();
+    const recovery = form.querySelector('#recovery').value.trim();
+    const pw = form.querySelector('#password').value;
+    if (pw !== form.querySelector('#password2').value) { alert('The two passwords do not match.'); return; }
+    const original = btn.innerHTML;
+    btn.innerHTML = 'Resetting...'; btn.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/api/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: email, recovery_code: recovery, new_password: pw })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const detail = Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(', ') : data.detail;
+            alert(detail || 'Could not reset the password.');
+            btn.innerHTML = original; btn.disabled = false;
+            return;
+        }
+        showRecoveryCodeModal(data.recovery_code, () => { window.location.href = 'signin.html'; },
+            'Password changed. Here is your NEW recovery code');
+    } catch (error) {
+        alert("Could not connect to the server.");
+        btn.innerHTML = original; btn.disabled = false;
+    }
+}
 
 // ---------------------------------------------------------------- user session
 function clearSession() {
@@ -253,7 +316,6 @@ async function deleteCurrentAccount(event) {
             alert(data.detail || 'Could not delete the account.');
             return;
         }
-        localStorage.removeItem(getProfileStorageKey(username));
         clearSession();
         alert('Account deleted successfully.');
         window.location.href = 'signup.html';
@@ -321,10 +383,6 @@ function formatBytes(bytes) {
     const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
     const value = bytes / Math.pow(1024, index);
     return `${value.toFixed(value >= 10 || index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-function getProfileStorageKey(username) {
-    return `${PROFILE_STORAGE_PREFIX}${username}`;
 }
 
 async function handleUserLogin(event) {
@@ -438,8 +496,8 @@ async function handleUserSignup(event) {
         const data = await response.json();
         
         if (response.ok) {
-            alert("Registration successful! Please login.");
-            window.location.href = 'signin.html';
+            showRecoveryCodeModal(data.recovery_code, () => { window.location.href = 'signin.html'; },
+                'Account created!');
         } else {
             alert(data.detail || "Registration failed");
             btn.innerHTML = originalText;
@@ -454,74 +512,6 @@ async function handleUserSignup(event) {
 
 // Mock actions for UI simulation
 // Data submission handlers calling Backend
-function initUserProfilePage() {
-    const username = requireUserSession();
-    if (!username) return;
-
-    const storedProfileRaw = localStorage.getItem(getProfileStorageKey(username));
-    let profile = {
-        fullName: username.split('@')[0],
-        email: username,
-        phone: '',
-        dob: '',
-        address: ''
-    };
-
-    if (storedProfileRaw) {
-        try {
-            profile = { ...profile, ...JSON.parse(storedProfileRaw) };
-        } catch (error) {
-            console.warn('Invalid stored profile data', error);
-        }
-    }
-
-    const fields = {
-        fullName: document.getElementById('profile-full-name'),
-        email: document.getElementById('profile-email'),
-        phone: document.getElementById('profile-phone'),
-        dob: document.getElementById('profile-dob'),
-        address: document.getElementById('profile-address')
-    };
-
-    Object.entries(fields).forEach(([key, element]) => {
-        if (element) element.value = profile[key] || '';
-    });
-
-    const title = document.getElementById('profile-display-name');
-    if (title) {
-        title.innerText = profile.fullName || username.split('@')[0];
-    }
-    const avatar = document.getElementById('profile-avatar-initial');
-    if (avatar) avatar.innerText = getUserInitial(profile.fullName || username);
-    const updated = document.getElementById('profile-last-updated');
-    if (updated) {
-        updated.innerText = profile.updatedAt
-            ? `Last updated: ${new Date(profile.updatedAt).toLocaleString()}`
-            : 'Not saved yet';
-    }
-}
-
-function saveUserProfile(event) {
-    if (event) event.preventDefault();
-    const username = requireUserSession();
-    if (!username) return;
-
-    const profile = {
-        fullName: document.getElementById('profile-full-name')?.value?.trim() || username.split('@')[0],
-        email: document.getElementById('profile-email')?.value?.trim() || username,
-        phone: document.getElementById('profile-phone')?.value?.trim() || '',
-        dob: document.getElementById('profile-dob')?.value || '',
-        address: document.getElementById('profile-address')?.value?.trim() || '',
-        updatedAt: Date.now()
-    };
-
-    localStorage.setItem(getProfileStorageKey(username), JSON.stringify(profile));
-    const title = document.getElementById('profile-display-name');
-    if (title) title.innerText = profile.fullName;
-    initUserProfilePage();
-    alert('Profile saved on this device.');
-}
-
 // Dashboard Init
 async function initAdminDashboard() {
     const authenticated = await ensureAdminSession();
@@ -843,6 +833,9 @@ function renderAdminUsers() {
                         <button type="button" onclick="copyAdminUsername(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-primary transition-colors" title="Copy username">
                             <span class="material-symbols-outlined" data-icon="content_copy">content_copy</span>
                         </button>
+                        <button type="button" onclick="resetAdminUserPassword(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-primary transition-colors" title="Reset password">
+                            <span class="material-symbols-outlined" data-icon="lock_reset">lock_reset</span>
+                        </button>
                         <button type="button" onclick="deleteAdminUser(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-red-600 transition-colors" title="Delete user">
                             <span class="material-symbols-outlined" data-icon="delete">delete</span>
                         </button>
@@ -868,6 +861,22 @@ async function copyAdminUsername(username) {
         alert(`Copied ${username} to the clipboard.`);
     } catch (error) {
         alert(`User: ${username}`);
+    }
+}
+
+async function resetAdminUserPassword(username) {
+    if (!window.confirm(`Reset the password for ${username}? They will be signed out everywhere.`)) return;
+    try {
+        const response = await fetch(`${API_BASE}/api/admin/users/${encodeURIComponent(username)}/reset-password`, {
+            method: 'POST',
+            headers: getAdminAuthHeaders()
+        });
+        const data = await response.json();
+        if (!response.ok) { alert(data.detail || 'Could not reset the password.'); return; }
+        window.prompt(`Temporary password for ${username} (copy it and send it to them privately). They should change it after signing in:`, data.temporary_password);
+        await refreshAdminDashboardData();
+    } catch (error) {
+        alert('Could not connect to the backend.');
     }
 }
 
@@ -990,3 +999,4 @@ function exportAdminLogs() {
 
     downloadTextFile('admin-audit-logs.csv', csv, 'text/csv;charset=utf-8');
 }
+

@@ -312,8 +312,6 @@ const PAGES = {
               <div><label class="${LABEL}" for="note-title">Title</label><input id="note-title" class="${INPUT}" maxlength="200" placeholder="Untitled note"/></div>
               <div><label class="${LABEL}" for="note-body">Note *</label><textarea id="note-body" rows="6" maxlength="20000" class="${INPUT}" placeholder="Write something private…"></textarea>
                 <p class="text-xs text-slate-400 mt-1"><span id="note-count">0</span> / 20000</p></div>
-              <div><label class="${LABEL}" for="note-expiry">Auto-destruct</label>
-                <select id="note-expiry" class="${INPUT}"><option value="NEVER">Never</option><option value="1H">After 1 hour</option><option value="24H">After 24 hours</option><option value="7D">After 7 days</option></select></div>
               <button id="note-submit" class="btn-primary w-full flex items-center justify-center gap-2">${icon('lock')} Encrypt &amp; Save</button>
             </div>
             <div class="${CARD} overflow-hidden"><div class="px-5 py-3.5 font-black text-primary dark:text-white">Your notes</div><div id="vault-list">${emptyState('Loading…')}</div></div>`;
@@ -328,7 +326,7 @@ const PAGES = {
                 try {
                     await vaultApi('/notes', { method: 'POST', json: {
                         title: document.getElementById('note-title').value.trim() || 'Untitled note',
-                        content, auto_destruct: document.getElementById('note-expiry').value } });
+                        content } });
                     toast('Note saved securely');
                     body.value = ''; document.getElementById('note-title').value = ''; document.getElementById('note-count').textContent = '0';
                     this.reload();
@@ -343,7 +341,7 @@ const PAGES = {
             <div class="px-5 py-4 border-t border-primary/8 dark:border-accent/8">
               <div class="flex items-center gap-3">
                 <p class="flex-1 font-semibold text-sm text-primary dark:text-white truncate">${escapeHtml(i.title)}</p>
-                <span class="text-xs text-slate-400">${relTime(i.created_at)}${i.expires_at ? ' · self-destructs ' + new Date(i.expires_at * 1000).toLocaleString() : ''}</span>
+                <span class="text-xs text-slate-400">${relTime(i.created_at)}</span>
                 <button class="${ICON_BTN} text-red-400" title="Delete" onclick="deleteVaultItem('notes', ${i.id}, ${escapeHtml(JSON.stringify(i.title))})">${icon('delete')}</button>
               </div>
               <p class="text-sm text-slate-600 dark:text-slate-300 mt-2 whitespace-pre-wrap break-words">${escapeHtml(i.content)}</p>
@@ -403,6 +401,15 @@ async function initDashboard() {
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.innerText = text; };
     set('greeting-name', `Hello ${username.split('@')[0]}`);
     set('profile-initial', getUserInitial(username));
+    try {
+        const prof = await vaultApi('/profile');
+        if (prof.full_name) set('greeting-name', `Hello ${prof.full_name.split(' ')[0]}`);
+        const badge = document.getElementById('profile-initial');
+        if (badge && prof.avatar) {
+            badge.innerHTML = `<img src="${prof.avatar}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">`;
+            badge.style.overflow = 'hidden'; badge.style.padding = '0';
+        }
+    } catch (e) { /* non-fatal */ }
     try {
         const s = await vaultApi('/stats');
         set('docs-count', `${s.documents} Items`);

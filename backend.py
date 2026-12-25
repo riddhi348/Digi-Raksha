@@ -52,7 +52,6 @@ ADMIN_SESSION_TTL = int(os.getenv("DIGIRAKSHA_ADMIN_SESSION_TTL", "3600"))
 MAX_UPLOAD_BYTES = int(os.getenv("DIGIRAKSHA_MAX_UPLOAD_MB", "20")) * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".txt", ".doc", ".docx"}
 INLINE_SAFE_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"}
-NOTE_EXPIRY = {"NEVER": None, "1H": 3600, "24H": 86400, "7D": 7 * 86400}
 
 app = FastAPI(title="DigiRaksha", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
 
@@ -121,6 +120,18 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+
+
+def new_recovery_code() -> str:
+    raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(16))
+    return "-".join(raw[i:i + 4] for i in range(0, 16, 4))
+
+
+def normalize_recovery_code(code: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", code.upper())
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -175,7 +186,14 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
         password_hash TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        recovery_hash TEXT,
+        full_name TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        dob TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '',
+        avatar TEXT NOT NULL DEFAULT '',
+        profile_updated_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,
@@ -217,10 +235,17 @@ def init_db():
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         title TEXT NOT NULL,
         content_enc TEXT NOT NULL,
-        expires_at INTEGER,
         created_at INTEGER NOT NULL
     );
     """)
+    # migrate databases created by older versions
+    existing = {r["name"] for r in db.execute("PRAGMA table_info(users)").fetchall()}
+    for col, ddl in [("recovery_hash", "TEXT"), ("full_name", "TEXT NOT NULL DEFAULT ''"),
+                     ("phone", "TEXT NOT NULL DEFAULT ''"), ("dob", "TEXT NOT NULL DEFAULT ''"),
+                     ("address", "TEXT NOT NULL DEFAULT ''"), ("avatar", "TEXT NOT NULL DEFAULT ''"),
+                     ("profile_updated_at", "INTEGER")]:
+        if col not in existing:
+            db.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
     db.commit()
     db.close()
 
@@ -325,7 +350,23 @@ class CredentialCreate(BaseModel):
 class NoteCreate(BaseModel):
     title: str = Field(default="Untitled note", max_length=200)
     content: str = Field(min_length=1, max_length=20000)
-    auto_destruct: str = "NEVER"
+
+
+class PasswordReset(BaseModel):
+    username: str = Field(min_length=1, max_length=254)
+    recovery_code: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(default="", max_length=100)
+    phone: str = Field(default="", max_length=30)
+    dob: str = Field(default="", max_length=10)
+    address: str = Field(default="", max_length=300)
+
+
+class AvatarUpdate(BaseModel):
+    data_url: str = Field(min_length=1, max_length=400_000)
 
 
 class AccountDelete(BaseModel):
@@ -351,18 +392,20 @@ def register(body: Credentials):
         raise HTTPException(status_code=400, detail="Enter a valid email address")
     if len(body.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+    recovery_code = new_recovery_code()
     db = get_db()
     try:
         db.execute(
-            "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-            (username, hash_password(body.password), now()),
+            "INSERT INTO users (username, password_hash, created_at, recovery_hash) VALUES (?, ?, ?, ?)",
+            (username, hash_password(body.password), now(),
+             hash_password(normalize_recovery_code(recovery_code), iterations=100_000)),
         )
         db.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=400, detail="An account with this email already exists")
     finally:
         db.close()
-    return {"message": "Registration successful"}
+    return {"message": "Registration successful", "recovery_code": recovery_code}
 
 
 @app.post("/api/login")
@@ -382,6 +425,52 @@ def login(body: Credentials, request: Request):
     finally:
         db.close()
     return {"message": "Login successful", "role": "user", "username": username, "token": token}
+
+
+@app.post("/api/forgot-password")
+def forgot_password(body: PasswordReset, request: Request):
+    """Reset a password using the one-time recovery code shown at signup. No email/SMS needed."""
+    username = body.username.strip().lower()
+    key = _fail_key(request, "reset:" + username)
+    check_lockout(key)
+    if len(body.new_password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+    db = get_db()
+    try:
+        row = db.execute("SELECT id, recovery_hash FROM users WHERE username = ?", (username,)).fetchone()
+        code = normalize_recovery_code(body.recovery_code)
+        ok = bool(row and row["recovery_hash"] and verify_password(code, row["recovery_hash"]))
+        if not ok:
+            record_failure(key)
+            raise HTTPException(status_code=400, detail="Email or recovery code is incorrect")
+        _failures.pop(key, None)
+        fresh_code = new_recovery_code()  # each code works once
+        db.execute(
+            "UPDATE users SET password_hash = ?, recovery_hash = ? WHERE id = ?",
+            (hash_password(body.new_password),
+             hash_password(normalize_recovery_code(fresh_code), iterations=100_000), row["id"]),
+        )
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        db.commit()
+    finally:
+        db.close()
+    return {"message": "Password changed", "recovery_code": fresh_code}
+
+
+@app.post("/api/account/recovery-code")
+def regenerate_recovery_code(body: AccountDelete, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    try:
+        row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
+        if not row or not verify_password(body.password, row["password_hash"]):
+            raise HTTPException(status_code=403, detail="Incorrect password")
+        code = new_recovery_code()
+        db.execute("UPDATE users SET recovery_hash = ? WHERE id = ?",
+                   (hash_password(normalize_recovery_code(code), iterations=100_000), user.id))
+        db.commit()
+    finally:
+        db.close()
+    return {"recovery_code": code}
 
 
 @app.post("/api/logout")
@@ -419,6 +508,59 @@ def _purge_user(db: sqlite3.Connection, user_id: int):
         for r in db.execute(f"SELECT stored_name FROM {table} WHERE user_id = ?", (user_id,)).fetchall():
             _remove_file(r["stored_name"])
     db.execute("DELETE FROM users WHERE id = ?", (user_id,))  # cascades to everything else
+
+
+# --------------------------------------------------------------------------- profile
+AVATAR_PREFIXES = ("data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,")
+
+
+def _profile_dict(row: sqlite3.Row) -> dict:
+    return {
+        "username": row["username"], "full_name": row["full_name"], "phone": row["phone"],
+        "dob": row["dob"], "address": row["address"], "avatar": row["avatar"],
+        "updated_at": row["profile_updated_at"],
+    }
+
+
+@app.get("/api/profile")
+def get_profile(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (user.id,)).fetchone()
+    db.close()
+    return _profile_dict(row)
+
+
+@app.put("/api/profile")
+def update_profile(body: ProfileUpdate, user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    db.execute(
+        "UPDATE users SET full_name=?, phone=?, dob=?, address=?, profile_updated_at=? WHERE id=?",
+        (body.full_name.strip(), body.phone.strip(), body.dob.strip(), body.address.strip(), now(), user.id),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (user.id,)).fetchone()
+    db.close()
+    return _profile_dict(row)
+
+
+@app.put("/api/profile/avatar")
+def update_avatar(body: AvatarUpdate, user: CurrentUser = Depends(require_user)):
+    if not body.data_url.startswith(AVATAR_PREFIXES):
+        raise HTTPException(status_code=400, detail="Please choose a JPG, PNG or WEBP image")
+    db = get_db()
+    db.execute("UPDATE users SET avatar = ?, profile_updated_at = ? WHERE id = ?", (body.data_url, now(), user.id))
+    db.commit()
+    db.close()
+    return {"avatar": body.data_url}
+
+
+@app.delete("/api/profile/avatar")
+def remove_avatar(user: CurrentUser = Depends(require_user)):
+    db = get_db()
+    db.execute("UPDATE users SET avatar = '' WHERE id = ?", (user.id,))
+    db.commit()
+    db.close()
+    return {"avatar": ""}
 
 
 # --------------------------------------------------------------------------- file helpers
@@ -611,33 +753,23 @@ def delete_credential(item_id: int, user: CurrentUser = Depends(require_user)):
 
 
 # --------------------------------------------------------------------------- notes
-def _purge_expired_notes(db: sqlite3.Connection):
-    db.execute("DELETE FROM notes WHERE expires_at IS NOT NULL AND expires_at <= ?", (now(),))
-    db.commit()
-
-
 @app.get("/api/notes")
 def list_notes(user: CurrentUser = Depends(require_user)):
     db = get_db()
-    _purge_expired_notes(db)
     rows = db.execute("SELECT * FROM notes WHERE user_id = ? ORDER BY id DESC", (user.id,)).fetchall()
     db.close()
     return [
-        {"id": r["id"], "title": r["title"], "content": dec_text(r["content_enc"]),
-         "expires_at": r["expires_at"], "created_at": r["created_at"]}
+        {"id": r["id"], "title": r["title"], "content": dec_text(r["content_enc"]), "created_at": r["created_at"]}
         for r in rows
     ]
 
 
 @app.post("/api/notes")
 def add_note(body: NoteCreate, user: CurrentUser = Depends(require_user)):
-    if body.auto_destruct not in NOTE_EXPIRY:
-        raise HTTPException(status_code=400, detail="Invalid auto-destruct option")
-    ttl = NOTE_EXPIRY[body.auto_destruct]
     db = get_db()
     db.execute(
-        "INSERT INTO notes (user_id, title, content_enc, expires_at, created_at) VALUES (?,?,?,?,?)",
-        (user.id, body.title.strip() or "Untitled note", enc_text(body.content), now() + ttl if ttl else None, now()),
+        "INSERT INTO notes (user_id, title, content_enc, created_at) VALUES (?,?,?,?)",
+        (user.id, body.title.strip() or "Untitled note", enc_text(body.content), now()),
     )
     db.commit()
     db.close()
@@ -659,7 +791,6 @@ def delete_note(item_id: int, user: CurrentUser = Depends(require_user)):
 @app.get("/api/stats")
 def get_stats(user: CurrentUser = Depends(require_user)):
     db = get_db()
-    _purge_expired_notes(db)
     count = lambda t: db.execute(f"SELECT COUNT(*) FROM {t} WHERE user_id = ?", (user.id,)).fetchone()[0]
     out = {
         "documents": count("documents"),
@@ -674,7 +805,6 @@ def get_stats(user: CurrentUser = Depends(require_user)):
 @app.get("/api/activity")
 def recent_activity(user: CurrentUser = Depends(require_user)):
     db = get_db()
-    _purge_expired_notes(db)
     rows = db.execute(
         """
         SELECT * FROM (
@@ -768,6 +898,24 @@ def admin_delete_user(username: str, session=Depends(require_admin_session)):
     db.close()
     append_admin_audit("delete_user", session["username"], username)
     return {"message": "User deleted successfully"}
+
+
+@app.post("/api/admin/users/{username}/reset-password")
+def admin_reset_password(username: str, session=Depends(require_admin_session)):
+    """For users who lost both their password and recovery code. Returns a temporary password."""
+    db = get_db()
+    row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    if not row:
+        db.close()
+        append_admin_audit("reset_password", session["username"], username, status="failed")
+        raise HTTPException(status_code=404, detail="User not found")
+    temp = secrets.token_urlsafe(9)
+    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(temp), row["id"]))
+    db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+    db.commit()
+    db.close()
+    append_admin_audit("reset_password", session["username"], username)
+    return {"temporary_password": temp}
 
 
 @app.get("/api/admin/logs")

@@ -5,9 +5,12 @@ Everything sensitive is encrypted on the server before it is stored.
 
 ## Features
 - Sign up / sign in (passwords hashed with PBKDF2, login rate-limited)
+- **Forgot password without email/SMS**: a one-time *recovery code* is shown at signup (and can be regenerated from the profile page). Admins can also issue a temporary password.
+- **Profile** with photo (gallery or camera), stored on the server
+- Mobile friendly: sidebar becomes a burger-menu drawer
 - **Documents & medical reports**: real file upload, view, download, delete (files encrypted at rest)
 - **Credentials**: saved passwords encrypted at rest, hidden by default, reveal/copy on demand, built-in password generator
-- **Secure notes**: encrypted, with optional auto-destruct (1 hour / 24 hours / 7 days)
+- **Secure notes**: encrypted at rest
 - Dashboard with live counts and recent activity
 - Admin panel: user list, delete users, audit log
 - Each user can only ever see their own data
