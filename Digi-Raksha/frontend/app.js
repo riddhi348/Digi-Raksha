@@ -364,7 +364,7 @@ function getUserInitial(username) {
 
 function buildAdminSecurityKey(user) {
     const suffix = String(user.id).padStart(3, '0');
-    return `VLT-${suffix}-AR`;
+    return `USR-${suffix}`;
 }
 
 function formatAdminCreatedAt(value) {
@@ -839,7 +839,7 @@ function renderAdminUsers() {
                     <td class="px-6 py-4 text-on-surface-variant">${safeUsername}</td>
                     <td class="px-6 py-4">
                         <div class="flex items-center gap-2 font-mono text-sm text-outline">
-                            <span class="material-symbols-outlined text-sm text-secondary" data-icon="vpn_key">vpn_key</span>
+                            <span class="material-symbols-outlined text-sm text-secondary" data-icon="tag">tag</span>
                             ${escapeHtml(securityKey)}
                         </div>
                     </td>
