@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html class="light" lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Vault Admin - User Management</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<script>
+  tailwind.config = {
+    darkMode: "class",
+    theme: {
+      extend: {
+        colors: {
+          "surface-container-lowest": "#ffffff",
+          "secondary-fixed": "#99f5c8",
+          "secondary-fixed-dim": "#7dd8ad",
+          "background": "#f9faf7",
+          "surface": "#f9faf7",
+          "inverse-primary": "#a2d1bb",
+          "surface-container-high": "#e8e8e5",
+          "on-secondary-fixed-variant": "#005237",
+          "on-error-container": "#93000a",
+          "outline": "#717974",
+          "error": "#ba1a1a",
+          "on-background": "#1a1c1b",
+          "surface-container-low": "#f3f4f1",
+          "on-tertiary": "#ffffff",
+          "surface-tint": "#3b6756",
+          "surface-container": "#edeeeb",
+          "tertiary": "#3a1512",
+          "outline-variant": "#c0c8c3",
+          "on-surface-variant": "#414944",
+          "on-error": "#ffffff",
+          "surface-bright": "#f9faf7",
+          "surface-dim": "#d9dad7",
+          "on-primary-fixed-variant": "#234f3f",
+          "surface-variant": "#e2e3e0",
+          "error-container": "#ffdad6",
+          "surface-container-highest": "#e2e3e0",
+          "inverse-on-surface": "#f0f1ee",
+          "on-tertiary-container": "#cc908a",
+          "on-secondary-fixed": "#002114",
+          "on-primary-fixed": "#002116",
+          "primary-fixed-dim": "#a2d1bb",
+          "on-primary-container": "#7ba894",
+          "on-secondary-container": "#00714e",
+          "primary-container": "#0f3d2e",
+          "on-tertiary-fixed": "#34100d",
+          "secondary": "#006c4a",
+          "inverse-surface": "#2f312f",
+          "secondary-container": "#96f2c5",
+          "primary": "#00261a",
+          "on-surface": "#1a1c1b",
+          "on-primary": "#ffffff",
+          "tertiary-fixed": "#ffdad6",
+          "tertiary-fixed-dim": "#f7b7b0",
+          "tertiary-container": "#542a26",
+          "primary-fixed": "#beedd7",
+          "on-tertiary-fixed-variant": "#683a36",
+          "on-secondary": "#ffffff"
+        },
+        borderRadius: {
+          DEFAULT: "0.125rem",
+          lg: "0.25rem",
+          xl: "0.5rem",
+          full: "0.75rem"
+        },
+        spacing: {
+          "stack-md": "16px",
+          "stack-lg": "32px",
+          "container-max": "1280px",
+          "unit": "8px",
+          "margin": "32px",
+          "gutter": "24px",
+          "stack-sm": "8px",
+          "stack-xs": "4px"
+        },
+        fontFamily: {
+          h2: ["Public Sans"],
+          caption: ["Public Sans"],
+          "body-md": ["Public Sans"],
+          "label-md": ["Public Sans"],
+          h1: ["Public Sans"],
+          h3: ["Public Sans"],
+          "body-lg": ["Public Sans"]
+        },
+        fontSize: {
+          h2: ["32px", { lineHeight: "1.25", letterSpacing: "-0.01em", fontWeight: "600" }],
+          caption: ["12px", { lineHeight: "1.4", fontWeight: "500" }],
+          "body-md": ["16px", { lineHeight: "1.6", fontWeight: "400" }],
+          "label-md": ["14px", { lineHeight: "1.4", letterSpacing: "0.05em", fontWeight: "600" }],
+          h1: ["40px", { lineHeight: "1.2", letterSpacing: "-0.02em", fontWeight: "700" }],
+          h3: ["24px", { lineHeight: "1.3", fontWeight: "600" }],
+          "body-lg": ["18px", { lineHeight: "1.6", fontWeight: "400" }]
+        }
+      }
+    }
+  };
+</script>
+<style>
+  .material-symbols-outlined {
+    font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  }
+  body { font-family: 'Public Sans', sans-serif; }
+  html { scroll-behavior: smooth; }
+  #overview,
+  #storage-metrics,
+  #user-management,
+  #security-logs {
+    scroll-margin-top: 24px;
+  }
+</style>
+</head>
+<body class="bg-background text-on-background min-h-screen flex flex-col">
+<header class="bg-white dark:bg-slate-950 flex justify-between items-center w-full px-6 h-16 sticky top-0 border-b border-slate-200 dark:border-slate-800 z-50">
+  <div class="flex items-center gap-stack-md">
+    <span class="material-symbols-outlined text-emerald-900 dark:text-emerald-400">shield</span>
+    <span class="text-lg font-black tracking-tighter text-emerald-900 dark:text-emerald-50 uppercase">Vault Admin</span>
+  </div>
+  <div class="flex items-center gap-6">
+    <div class="hidden md:flex gap-6">
+      <button id="admin-support-btn" type="button" class="font-public-sans text-sm tracking-wide text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors px-3 py-1">Support</button>
+      <button id="admin-docs-btn" type="button" class="font-public-sans text-sm tracking-wide text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors px-3 py-1">Docs</button>
+    </div>
+    <div class="flex items-center gap-3 pl-6 border-l border-slate-200">
+      <button onclick="handleAdminLogout()" class="flex items-center gap-2 px-3 py-1.5 bg-primary-container text-white text-sm font-semibold hover:bg-opacity-90 transition-all">
+        <span class="material-symbols-outlined text-sm">logout</span>
+        Logout
+      </button>
+      <div class="w-8 h-8 rounded-full border border-outline-variant bg-secondary/15 text-secondary flex items-center justify-center text-xs font-bold">A</div>
+    </div>
+  </div>
+</header>
+
+<div class="flex flex-1 overflow-hidden">
+  <aside class="bg-slate-50 dark:bg-slate-900 h-screen w-64 border-r border-slate-200 dark:border-slate-800 flex flex-col sticky top-0 p-4 gap-2 shrink-0">
+    <div class="mb-stack-lg px-2 py-4 flex flex-col gap-2">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-lg bg-secondary/15 text-secondary flex items-center justify-center font-semibold">A</div>
+        <div class="flex flex-col">
+          <span class="font-public-sans text-sm font-semibold text-emerald-900 dark:text-emerald-50">System Administrator</span>
+          <span class="text-[10px] uppercase tracking-widest text-slate-500">Institutional Access</span>
+        </div>
+      </div>
+      <div class="mt-2 inline-flex items-center gap-1 self-start px-2 py-0.5 bg-emerald-100 text-emerald-900 text-[10px] font-bold rounded-sm">
+        <span class="material-symbols-outlined text-[12px]" style="font-variation-settings: 'FILL' 1;">verified</span>
+        Verified
+      </div>
+    </div>
+
+    <nav class="flex flex-col gap-1">
+      <a id="admin-nav-overview" data-admin-nav="overview" class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:text-emerald-900 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-public-sans text-sm tracking-wide duration-200 ease-in-out" href="#overview">
+        <span class="material-symbols-outlined">dashboard</span>
+        Overview
+      </a>
+      <a id="admin-nav-user-management" data-admin-nav="user-management" class="flex items-center gap-3 px-4 py-3 bg-emerald-900 text-white dark:bg-emerald-500 dark:text-slate-950 rounded-sm font-medium font-public-sans text-sm tracking-wide duration-200 ease-in-out" href="#user-management">
+        <span class="material-symbols-outlined">group</span>
+        User Management
+      </a>
+      <a id="admin-nav-storage-metrics" data-admin-nav="storage-metrics" class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:text-emerald-900 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-public-sans text-sm tracking-wide duration-200 ease-in-out" href="#storage-metrics">
+        <span class="material-symbols-outlined">database</span>
+        Storage Metrics
+      </a>
+      <a id="admin-nav-security-logs" data-admin-nav="security-logs" class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:text-emerald-900 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-public-sans text-sm tracking-wide duration-200 ease-in-out" href="#security-logs">
+        <span class="material-symbols-outlined">verified_user</span>
+        Security Logs
+      </a>
+    </nav>
+  </aside>
+
+  <main id="admin-main-content" class="flex-1 overflow-y-auto p-gutter md:p-margin pb-24 md:pb-margin">
+    <div class="max-w-container-max mx-auto flex flex-col gap-stack-lg">
+      <div id="overview" class="flex flex-col md:flex-row md:items-end justify-between gap-stack-md">
+        <div class="flex flex-col gap-stack-xs">
+          <h1 class="font-h1 text-h1 text-primary">User Management</h1>
+          <p class="font-body-md text-on-surface-variant max-w-xl">Configure permissions, audit access, and manage the institutional identities within your secure vault cluster.</p>
+        </div>
+        <div class="w-full md:w-96">
+          <div class="relative group">
+            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline group-focus-within:text-secondary transition-colors">search</span>
+            <input id="admin-user-search" class="w-full pl-10 pr-4 py-3 bg-white border border-outline-variant focus:border-secondary focus:ring-1 focus:ring-secondary/20 transition-all outline-none rounded-none font-body-md" placeholder="Search by name, email, or ID..." type="text"/>
+          </div>
+        </div>
+      </div>
+
+      <div id="storage-metrics" class="grid grid-cols-1 md:grid-cols-4 gap-gutter">
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Active Users</span>
+          <div class="flex items-end gap-2">
+            <span id="stat-users" class="text-h2 font-h2 text-primary">0</span>
+            <span class="text-secondary text-sm font-bold pb-1 flex items-center">
+              <span class="material-symbols-outlined text-xs">trending_up</span>
+              Live
+            </span>
+          </div>
+        </div>
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Documents Stored</span>
+          <div class="flex items-end gap-2">
+            <span id="stat-documents" class="text-h2 font-h2 text-primary">0</span>
+            <span class="text-secondary text-sm font-bold pb-1">Vaulted</span>
+          </div>
+        </div>
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Storage Utilization</span>
+          <div class="flex items-end gap-2">
+            <span id="storage-utilization" class="text-h2 font-h2 text-primary">0%</span>
+            <div class="flex-1 h-1.5 bg-surface-container-low mb-2 overflow-hidden">
+              <div id="storage-bar" class="bg-secondary h-full" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+        <div class="bg-primary-container p-stack-md flex flex-col justify-between">
+          <span class="text-caption font-caption text-on-primary-container uppercase tracking-widest">Quick Actions</span>
+          <div class="mt-4 space-y-2">
+            <button id="admin-provision-user-btn" type="button" class="w-full py-2 bg-secondary text-white font-label-md text-label-md hover:brightness-110 transition-all flex items-center justify-center gap-2">
+              <span class="material-symbols-outlined">person_add</span>
+              Provision New User
+            </button>
+            <button id="admin-refresh-btn" type="button" class="w-full py-2 bg-white/15 text-on-primary font-label-md text-label-md hover:bg-white/25 transition-all flex items-center justify-center gap-2">
+              <span class="material-symbols-outlined">refresh</span>
+              Refresh Data
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Credentials Stored</span>
+          <div class="flex items-end gap-2">
+            <span id="stat-credentials" class="text-h2 font-h2 text-primary">0</span>
+            <span class="text-secondary text-sm font-bold pb-1">Secured</span>
+          </div>
+        </div>
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Medical Reports</span>
+          <div class="flex items-end gap-2">
+            <span id="stat-medical" class="text-h2 font-h2 text-primary">0</span>
+            <span class="text-secondary text-sm font-bold pb-1">Encrypted</span>
+          </div>
+        </div>
+        <div class="bg-white border border-outline-variant p-stack-md flex flex-col gap-2">
+          <span class="text-caption font-caption text-outline-variant uppercase tracking-widest">Notes Stored</span>
+          <div class="flex items-end gap-2">
+            <span id="stat-notes" class="text-h2 font-h2 text-primary">0</span>
+            <span class="text-secondary text-sm font-bold pb-1">Indexed</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="user-management" class="bg-white border border-outline-variant overflow-hidden">
+        <div class="px-6 py-4 border-b border-outline-variant flex justify-between items-center">
+          <h3 class="font-h3 text-h3 text-primary">Directory</h3>
+          <div class="flex gap-2">
+            <button id="admin-filter-btn" type="button" class="p-2 hover:bg-surface-container-low transition-colors" title="Cycle user filters">
+              <span class="material-symbols-outlined text-outline">filter_list</span>
+            </button>
+            <button id="admin-export-btn" type="button" class="p-2 hover:bg-surface-container-low transition-colors" title="Export current users">
+              <span class="material-symbols-outlined text-outline">download</span>
+            </button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-surface-container-lowest text-outline-variant uppercase text-[10px] font-bold tracking-[0.2em] border-b border-outline-variant">
+                <th class="px-6 py-4">Name</th>
+                <th class="px-6 py-4">Email</th>
+                <th class="px-6 py-4">Security Key</th>
+                <th class="px-6 py-4">Account Created</th>
+                <th class="px-6 py-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-users-body" class="font-body-md text-on-background divide-y divide-surface-container-low">
+              <tr>
+                <td colspan="5" class="px-6 py-10 text-center text-on-surface-variant">Loading users...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="px-6 py-4 border-t border-outline-variant flex justify-between items-center text-caption text-outline">
+          <span id="admin-directory-summary">Showing 0-0 of 0 users</span>
+          <div class="flex gap-2">
+            <button id="admin-prev-page" type="button" class="px-3 py-1 border border-outline-variant hover:bg-surface-container-low transition-colors">Previous</button>
+            <button id="admin-page-current" type="button" class="px-3 py-1 bg-primary-container text-white">1</button>
+            <button id="admin-page-next" type="button" class="px-3 py-1 border border-outline-variant hover:bg-surface-container-low transition-colors">2</button>
+            <button id="admin-next-page" type="button" class="px-3 py-1 border border-outline-variant hover:bg-surface-container-low transition-colors">Next</button>
+          </div>
+        </div>
+      </div>
+
+      <section id="security-logs" class="bg-white border border-outline-variant overflow-hidden">
+        <div class="px-6 py-4 border-b border-outline-variant flex items-center justify-between">
+          <h3 class="font-h3 text-h3 text-primary">Security Logs</h3>
+          <button id="admin-export-logs-btn" type="button" class="p-2 hover:bg-surface-container-low transition-colors" title="Export audit logs">
+            <span class="material-symbols-outlined text-outline">download</span>
+          </button>
+        </div>
+        <div id="admin-log-list" class="divide-y divide-surface-container-low">
+          <div class="px-6 py-5 text-on-surface-variant">Loading audit events...</div>
+        </div>
+      </section>
+
+      <footer class="mt-stack-lg border-t border-outline-variant pt-stack-md flex flex-col md:flex-row justify-between items-center gap-4">
+        <p class="text-caption text-outline">© 2024 Vault Admin Protocol. All secure sessions are logged and encrypted.</p>
+        <div class="flex gap-6">
+          <a id="admin-privacy-link" class="text-caption text-outline-variant hover:text-primary transition-colors" href="README.md">Privacy Policy</a>
+          <a id="admin-security-link" class="text-caption text-outline-variant hover:text-primary transition-colors" href="README.md">Security Standards</a>
+        </div>
+      </footer>
+    </div>
+  </main>
+</div>
+
+<script src="app.js"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', initAdminDashboard);
+</script>
+</body>
+</html>
