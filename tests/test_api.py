@@ -145,3 +145,24 @@ def test_admin_cannot_see_recovery_codes_or_user_data():
     assert set(users[0].keys()) == {"id", "username", "created_at"}
     for path in ("/api/documents", "/api/notes", "/api/credentials", "/api/medical", "/api/profile"):
         assert c.get(path, headers=h).status_code == 401  # admin token cannot read user data
+
+
+def test_admin_profile():
+    assert c.get("/api/admin/profile").status_code == 401
+    u = signup("notadmin@example.com")
+    assert c.get("/api/admin/profile", headers=u).status_code == 401  # normal users cannot use admin profile
+    t_ = c.post("/api/admin/login", json={"username": "admin", "password": "adminpass-test"}).json()["token"]
+    h = {"Authorization": "Bearer " + t_}
+    p = c.get("/api/admin/profile", headers=h).json()
+    assert p["username"] == "admin" and p["full_name"] == "" and p["session_expires_in"] > 0
+    assert c.put("/api/admin/profile", headers=h, json={"full_name": "Riddhi", "email": "bad", "phone": ""}).status_code == 400
+    r = c.put("/api/admin/profile", headers=h, json={"full_name": "Riddhi", "email": "riddhi@example.com", "phone": "999"})
+    assert r.status_code == 200 and r.json()["full_name"] == "Riddhi" and r.json()["updated_at"]
+    img = "data:image/png;base64,iVBORw0KGgo="
+    assert c.put("/api/admin/profile/avatar", headers=h, json={"data_url": img}).status_code == 200
+    assert c.put("/api/admin/profile/avatar", headers=h, json={"data_url": "data:text/html;base64,AA=="}).status_code == 400
+    got = c.get("/api/admin/profile", headers=h).json()
+    assert got["avatar"] == img and got["full_name"] == "Riddhi"  # avatar upload keeps the other details
+    assert c.delete("/api/admin/profile/avatar", headers=h).json()["avatar"] == ""
+    # normal user profile endpoint is unaffected by admin token
+    assert c.get("/api/profile", headers=h).status_code == 401

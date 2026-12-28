@@ -198,6 +198,14 @@ def init_db():
         avatar TEXT NOT NULL DEFAULT '',
         profile_updated_at INTEGER
     );
+    CREATE TABLE IF NOT EXISTS admin_profile (
+        username TEXT PRIMARY KEY,
+        full_name TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        avatar TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER
+    );
     CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -366,6 +374,12 @@ class ProfileUpdate(BaseModel):
     phone: str = Field(default="", max_length=30)
     dob: str = Field(default="", max_length=10)
     address: str = Field(default="", max_length=300)
+
+
+class AdminProfileUpdate(BaseModel):
+    full_name: str = Field(default="", max_length=100)
+    email: str = Field(default="", max_length=254)
+    phone: str = Field(default="", max_length=30)
 
 
 class AvatarUpdate(BaseModel):
@@ -900,6 +914,68 @@ def admin_delete_user(username: str, session=Depends(require_admin_session)):
     db.close()
     append_admin_audit("delete_user", session["username"], username)
     return {"message": "User deleted successfully"}
+
+
+def _admin_profile_dict(username: str, session: dict) -> dict:
+    db = get_db()
+    row = db.execute("SELECT * FROM admin_profile WHERE username = ?", (username,)).fetchone()
+    db.close()
+    return {
+        "username": username,
+        "full_name": row["full_name"] if row else "",
+        "email": row["email"] if row else "",
+        "phone": row["phone"] if row else "",
+        "avatar": row["avatar"] if row else "",
+        "updated_at": row["updated_at"] if row else None,
+        "session_expires_in": max(0, int(session["expires_at"] - time.time())),
+    }
+
+
+@app.get("/api/admin/profile")
+def get_admin_profile(session=Depends(require_admin_session)):
+    return _admin_profile_dict(session["username"], session)
+
+
+@app.put("/api/admin/profile")
+def update_admin_profile(body: AdminProfileUpdate, session=Depends(require_admin_session)):
+    email = body.email.strip()
+    if email and not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    db = get_db()
+    db.execute(
+        "INSERT INTO admin_profile (username, full_name, email, phone, updated_at) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(username) DO UPDATE SET full_name=excluded.full_name, email=excluded.email, "
+        "phone=excluded.phone, updated_at=excluded.updated_at",
+        (session["username"], body.full_name.strip(), email, body.phone.strip(), now()),
+    )
+    db.commit()
+    db.close()
+    append_admin_audit("update_profile", session["username"])
+    return _admin_profile_dict(session["username"], session)
+
+
+@app.put("/api/admin/profile/avatar")
+def update_admin_avatar(body: AvatarUpdate, session=Depends(require_admin_session)):
+    if not body.data_url.startswith(AVATAR_PREFIXES):
+        raise HTTPException(status_code=400, detail="Please choose a JPG, PNG or WEBP image")
+    db = get_db()
+    db.execute(
+        "INSERT INTO admin_profile (username, avatar, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(username) DO UPDATE SET avatar=excluded.avatar, updated_at=excluded.updated_at",
+        (session["username"], body.data_url, now()),
+    )
+    db.commit()
+    db.close()
+    return {"avatar": body.data_url}
+
+
+@app.delete("/api/admin/profile/avatar")
+def remove_admin_avatar(session=Depends(require_admin_session)):
+    db = get_db()
+    db.execute("UPDATE admin_profile SET avatar = '' WHERE username = ?", (session["username"],))
+    db.commit()
+    db.close()
+    return {"avatar": ""}
 
 
 @app.get("/api/admin/logs")

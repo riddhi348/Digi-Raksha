@@ -541,11 +541,33 @@ async function handleUserSignup(event) {
 // Mock actions for UI simulation
 // Data submission handlers calling Backend
 // Dashboard Init
+// Fills the admin avatar(s) and name everywhere they appear (dashboard header, sidebar, profile page).
+async function loadAdminIdentity() {
+    try {
+        const response = await fetch(`${API_BASE}/api/admin/profile`, { headers: getAdminAuthHeaders() });
+        if (!response.ok) return null;
+        const profile = await response.json();
+        const label = profile.full_name || profile.username;
+        document.querySelectorAll('[data-admin-avatar]').forEach((el) => {
+            if (profile.avatar) {
+                el.innerHTML = `<img src="${profile.avatar}" alt="" style="width:100%;height:100%;object-fit:cover">`;
+            } else {
+                el.textContent = (label || 'A').trim().charAt(0).toUpperCase();
+            }
+        });
+        document.querySelectorAll('[data-admin-name]').forEach((el) => { el.textContent = label; });
+        return profile;
+    } catch (error) {
+        return null;
+    }
+}
+
 async function initAdminDashboard() {
     const authenticated = await ensureAdminSession();
     if (!authenticated) return;
 
     bindAdminDashboardActions();
+    loadAdminIdentity();
     await refreshAdminDashboardData();
 }
 

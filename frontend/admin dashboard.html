@@ -129,7 +129,7 @@
         <span class="material-symbols-outlined text-sm">logout</span>
         Logout
       </button>
-      <div class="w-8 h-8 rounded-full border border-outline-variant bg-secondary/15 text-secondary flex items-center justify-center text-xs font-bold">A</div>
+      <a href="admin-profile.html" title="My profile" data-admin-avatar class="w-8 h-8 rounded-full overflow-hidden border border-outline-variant bg-secondary/15 text-secondary flex items-center justify-center text-xs font-bold">A</a>
     </div>
   </div>
 </header>
@@ -138,9 +138,9 @@
   <aside class="sidebar bg-slate-50 dark:bg-slate-900 h-screen w-64 border-r border-slate-200 dark:border-slate-800 flex flex-col sticky top-0 p-4 gap-2 shrink-0">
     <div class="mb-stack-lg px-2 py-4 flex flex-col gap-2">
       <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-lg bg-secondary/15 text-secondary flex items-center justify-center font-semibold">A</div>
+        <a href="admin-profile.html" title="My profile" data-admin-avatar class="w-10 h-10 rounded-lg overflow-hidden bg-secondary/15 text-secondary flex items-center justify-center font-semibold">A</a>
         <div class="flex flex-col">
-          <span class="font-public-sans text-sm font-semibold text-emerald-900 dark:text-emerald-50">System Administrator</span>
+          <span data-admin-name class="font-public-sans text-sm font-semibold text-emerald-900 dark:text-emerald-50">System Administrator</span>
           <span class="text-[10px] uppercase tracking-widest text-slate-500">Institutional Access</span>
         </div>
       </div>
@@ -166,6 +166,10 @@
       <a id="admin-nav-security-logs" data-admin-nav="security-logs" class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:text-emerald-900 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-public-sans text-sm tracking-wide duration-200 ease-in-out" href="#security-logs">
         <span class="material-symbols-outlined">verified_user</span>
         Security Logs
+      </a>
+          <a id="admin-nav-profile" href="admin-profile.html" class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:text-emerald-900 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 font-public-sans text-sm tracking-wide duration-200 ease-in-out">
+        <span class="material-symbols-outlined">account_circle</span>
+        My Profile
       </a>
     </nav>
   </aside>
