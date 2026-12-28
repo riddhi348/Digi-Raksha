@@ -367,18 +367,30 @@ function buildAdminSecurityKey(user) {
     return `USR-${suffix}`;
 }
 
-function formatAdminCreatedAt(value) {
-    const date = value ? new Date(value) : null;
+// All dates are stored in UTC and always shown in Indian Standard Time (IST).
+function formatIST(value, withSeconds = false) {
+    let date = null;
+    if (typeof value === 'number') {
+        date = new Date(value * 1000);                     // epoch seconds
+    } else if (value) {
+        const text = String(value).trim();
+        // legacy values like "2026-12-28 07:35:00" are UTC without a marker
+        date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : text.replace(' ', 'T') + 'Z');
+    }
     if (!date || Number.isNaN(date.getTime())) {
         return 'Not available';
     }
-    return date.toLocaleString(undefined, {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
-    });
+    const options = {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', hour12: true
+    };
+    if (withSeconds) options.second = '2-digit';
+    return `${date.toLocaleString('en-IN', options)} IST`;
+}
+
+function formatAdminCreatedAt(value) {
+    return formatIST(value);
 }
 
 function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8') {
@@ -926,7 +938,7 @@ function renderAdminLogs() {
                     <div class="text-sm text-on-surface-variant">Actor: ${escapeHtml(entry.actor)} | Target: ${escapeHtml(entry.target)}</div>
                 </div>
                 <div class="flex items-center gap-3">
-                    <span class="text-sm text-outline">${escapeHtml(entry.timestamp)}</span>
+                    <span class="text-sm text-outline">${escapeHtml(formatIST(entry.timestamp, true))}</span>
                     <span class="px-2 py-1 text-xs font-bold uppercase rounded ${badgeClass}">${escapeHtml(entry.status)}</span>
                 </div>
             </div>
@@ -989,7 +1001,7 @@ function exportAdminUsers() {
 function exportAdminLogs() {
     const rows = adminLogs.map((entry) => {
         return [
-            `"${String(entry.timestamp).replace(/"/g, '""')}"`,
+            `"${String(formatIST(entry.timestamp, true)).replace(/"/g, '""')}"`,
             `"${String(entry.action).replace(/"/g, '""')}"`,
             `"${String(entry.actor).replace(/"/g, '""')}"`,
             `"${String(entry.target).replace(/"/g, '""')}"`,

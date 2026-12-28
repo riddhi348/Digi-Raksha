@@ -17,7 +17,7 @@
     function render() {
         $('profile-display-name').textContent = profile.full_name || profile.username.split('@')[0];
         $('profile-last-updated').textContent = profile.updated_at
-            ? `Last updated: ${new Date(profile.updated_at * 1000).toLocaleString()}` : 'Not saved yet';
+            ? `Last updated: ${formatIST(profile.updated_at)}` : 'Not saved yet';
         $('profile-full-name').value = profile.full_name;
         $('profile-email').value = profile.username;
         $('profile-phone').value = profile.phone;

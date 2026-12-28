@@ -164,7 +164,7 @@ admin_audit_logs: list = []
 
 def append_admin_audit(action: str, actor: str, target: Optional[str] = None, status: str = "success"):
     admin_audit_logs.insert(0, {
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),  # UTC; the browser shows it in IST
         "action": action,
         "actor": actor,
         "target": target or "-",
@@ -882,7 +882,7 @@ def get_admin_users(session=Depends(require_admin_session)):
     db.close()
     return [
         {"id": r["id"], "username": r["username"],
-         "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["created_at"]))}
+         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["created_at"]))}
         for r in rows
     ]
 
