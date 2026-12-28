@@ -496,6 +496,12 @@ html.dark .data-table td { border-bottom-color: rgba(61,220,151,0.05); }
 .sidebar-close { display: none; }
 
 @media (max-width: 1023px) {
+  /* Keep flex content inside the phone viewport when cards or tables have
+     wide intrinsic sizes. */
+  html, body { max-width: 100%; overflow-x: hidden; }
+  body > .flex-1 { min-width: 0; }
+  main { min-width: 0; max-width: 100%; box-sizing: border-box; }
+
   .menu-btn {
     display: inline-flex; align-items: center; justify-content: center;
     width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0;
