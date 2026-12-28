@@ -204,7 +204,11 @@ function showRecoveryCodeModal(code, onDone, title) {
       <div style="background:var(--card-light,#fff);color:#0b2a1f;max-width:440px;width:100%;border-radius:20px;padding:28px;font-family:'Plus Jakarta Sans',sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.35)">
         <h3 style="font-size:20px;font-weight:900;margin:0 0 6px">${escapeHtml(title || 'Your recovery code')}</h3>
         <p style="font-size:14px;margin:0 0 16px;color:#4b6358">Save this code now. If you forget your password, it is the <b>only way</b> to get back in. It is shown only once.</p>
-        <div id="rc-code" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:22px;font-weight:800;letter-spacing:1px;text-align:center;padding:16px;border-radius:14px;background:#eaf7f0;border:2px dashed #2f9e6e;user-select:all">${escapeHtml(code)}</div>
+        <div style="position:relative">
+          <div id="rc-code" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:22px;font-weight:800;letter-spacing:1px;text-align:center;padding:16px 52px 16px 16px;border-radius:14px;background:#eaf7f0;border:2px dashed #2f9e6e;user-select:none"></div>
+          <button id="rc-eye" type="button" aria-label="Show recovery code" title="Show / hide"
+                  style="position:absolute;right:10px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:none;background:transparent;cursor:pointer;color:#0b3d2b;display:flex;align-items:center;justify-content:center"></button>
+        </div>
         <div style="display:flex;gap:10px;margin-top:14px">
           <button id="rc-copy" type="button" style="flex:1;padding:11px;border-radius:12px;border:1px solid #2f9e6e;background:transparent;font-weight:700;cursor:pointer;color:#0b2a1f">Copy</button>
           <button id="rc-save" type="button" style="flex:1;padding:11px;border-radius:12px;border:1px solid #2f9e6e;background:transparent;font-weight:700;cursor:pointer;color:#0b2a1f">Download .txt</button>
@@ -214,6 +218,18 @@ function showRecoveryCodeModal(code, onDone, title) {
       </div>`;
     document.body.appendChild(overlay);
     const $ = (id) => overlay.querySelector('#' + id);
+    const EYE_ON = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+    const masked = code.replace(/[A-Za-z0-9]/g, '\u2022');
+    let visible = false;
+    const paint = () => {
+        $('rc-code').textContent = visible ? code : masked;
+        $('rc-code').style.userSelect = visible ? 'all' : 'none';
+        $('rc-eye').innerHTML = visible ? EYE_OFF : EYE_ON;
+        $('rc-eye').setAttribute('aria-label', visible ? 'Hide recovery code' : 'Show recovery code');
+    };
+    $('rc-eye').onclick = () => { visible = !visible; paint(); };
+    paint();
     $('rc-copy').onclick = async () => {
         try { await navigator.clipboard.writeText(code); $('rc-copy').textContent = 'Copied!'; }
         catch (e) { $('rc-copy').textContent = 'Select and copy it manually'; }
@@ -251,8 +267,8 @@ async function handleForgotPassword(event) {
             btn.innerHTML = original; btn.disabled = false;
             return;
         }
-        showRecoveryCodeModal(data.recovery_code, () => { window.location.href = 'signin.html'; },
-            'Password changed. Here is your NEW recovery code');
+        alert('Password changed. Please sign in with your new password.\nYour recovery code stays the same.');
+        window.location.href = 'signin.html';
     } catch (error) {
         alert("Could not connect to the server.");
         btn.innerHTML = original; btn.disabled = false;
@@ -348,7 +364,7 @@ function getUserInitial(username) {
 
 function buildAdminSecurityKey(user) {
     const suffix = String(user.id).padStart(3, '0');
-    return `VLT-${suffix}-AR`;
+    return `USR-${suffix}`;
 }
 
 function formatAdminCreatedAt(value) {
@@ -586,23 +602,19 @@ function bindAdminDashboardActions() {
 }
 
 function bindAdminNavigation() {
-    const navItems = document.querySelectorAll('[data-admin-nav]');
-    navItems.forEach((item) => {
+    document.querySelectorAll('[data-admin-nav]').forEach((item) => {
         if (item.dataset.bound) return;
         item.dataset.bound = 'true';
         item.addEventListener('click', (event) => {
             event.preventDefault();
-            scrollAdminSection(item.dataset.adminNav);
+            showAdminSection(item.dataset.adminNav);
         });
     });
-
-    const main = document.getElementById('admin-main-content');
-    if (main && !main.dataset.navBound) {
-        main.dataset.navBound = 'true';
-        main.addEventListener('scroll', updateAdminActiveNavFromScroll, { passive: true });
+    if (!window.__adminHashBound) {
+        window.__adminHashBound = true;
+        window.addEventListener('hashchange', () => showAdminSection(location.hash.slice(1), false));
     }
-
-    updateAdminActiveNavFromScroll();
+    showAdminSection(location.hash.slice(1) || 'overview', false);
 }
 
 function getAdminNavClasses(active) {
@@ -617,38 +629,50 @@ function setActiveAdminNav(sectionId) {
     });
 }
 
+const ADMIN_VIEWS = {
+    'overview': {
+        title: 'Overview',
+        subtitle: 'A summary of users, storage and recent security activity.',
+        show: ['storage-metrics', 'user-management', 'security-logs'], search: true
+    },
+    'user-management': {
+        title: 'User Management',
+        subtitle: 'View registered accounts and remove users who should no longer have access.',
+        show: ['user-management'], search: true
+    },
+    'storage-metrics': {
+        title: 'Storage Metrics',
+        subtitle: 'How many items are stored across the vault.',
+        show: ['storage-metrics'], search: false
+    },
+    'security-logs': {
+        title: 'Security Logs',
+        subtitle: 'Audit trail of admin sign-ins and account actions.',
+        show: ['security-logs'], search: false
+    }
+};
+
+function showAdminSection(viewId, updateHash = true) {
+    const view = ADMIN_VIEWS[viewId] || ADMIN_VIEWS['overview'];
+    const id = ADMIN_VIEWS[viewId] ? viewId : 'overview';
+    ['storage-metrics', 'user-management', 'security-logs'].forEach((sectionId) => {
+        const el = document.getElementById(sectionId);
+        if (el) el.style.display = view.show.includes(sectionId) ? '' : 'none';
+    });
+    const title = document.getElementById('admin-view-title');
+    const subtitle = document.getElementById('admin-view-subtitle');
+    const searchWrap = document.getElementById('admin-search-wrap');
+    if (title) title.textContent = view.title;
+    if (subtitle) subtitle.textContent = view.subtitle;
+    if (searchWrap) searchWrap.style.display = view.search ? '' : 'none';
+    setActiveAdminNav(id);
+    if (updateHash && window.history && history.replaceState) history.replaceState(null, '', '#' + id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 function scrollAdminSection(sectionId) {
-    const main = document.getElementById('admin-main-content');
-    const section = document.getElementById(sectionId);
-    if (!main || !section) return;
-
-    const targetTop = Math.max(0, section.offsetTop - 24);
-    main.scrollTo({
-        top: targetTop,
-        behavior: 'smooth'
-    });
-    setActiveAdminNav(sectionId);
+    showAdminSection(sectionId);
 }
-
-function updateAdminActiveNavFromScroll() {
-    const main = document.getElementById('admin-main-content');
-    if (!main) return;
-
-    const sections = ['overview', 'storage-metrics', 'user-management', 'security-logs']
-        .map((id) => document.getElementById(id))
-        .filter(Boolean);
-
-    const currentPosition = main.scrollTop + 80;
-    let activeSection = sections[0]?.id || 'overview';
-
-    sections.forEach((section) => {
-        if (section.offsetTop <= currentPosition) {
-            activeSection = section.id;
-        }
-    });
-
-    setActiveAdminNav(activeSection);
-}
+function updateAdminActiveNavFromScroll() { /* tabs replaced scroll-spy */ }
 
 function openAdminSupport() {
     window.location.href = 'mailto:support@digiraksha.local?subject=DigiRaksha%20Admin%20Support';
@@ -823,7 +847,7 @@ function renderAdminUsers() {
                     <td class="px-6 py-4 text-on-surface-variant">${safeUsername}</td>
                     <td class="px-6 py-4">
                         <div class="flex items-center gap-2 font-mono text-sm text-outline">
-                            <span class="material-symbols-outlined text-sm text-secondary" data-icon="vpn_key">vpn_key</span>
+                            <span class="material-symbols-outlined text-sm text-secondary" data-icon="tag">tag</span>
                             ${escapeHtml(securityKey)}
                         </div>
                     </td>
@@ -832,9 +856,6 @@ function renderAdminUsers() {
                         <div class="flex items-center justify-end gap-2">
                         <button type="button" onclick="copyAdminUsername(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-primary transition-colors" title="Copy username">
                             <span class="material-symbols-outlined" data-icon="content_copy">content_copy</span>
-                        </button>
-                        <button type="button" onclick="resetAdminUserPassword(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-primary transition-colors" title="Reset password">
-                            <span class="material-symbols-outlined" data-icon="lock_reset">lock_reset</span>
                         </button>
                         <button type="button" onclick="deleteAdminUser(decodeURIComponent(this.dataset.username))" data-username="${encodedUsername}" class="text-outline hover:text-red-600 transition-colors" title="Delete user">
                             <span class="material-symbols-outlined" data-icon="delete">delete</span>
@@ -861,22 +882,6 @@ async function copyAdminUsername(username) {
         alert(`Copied ${username} to the clipboard.`);
     } catch (error) {
         alert(`User: ${username}`);
-    }
-}
-
-async function resetAdminUserPassword(username) {
-    if (!window.confirm(`Reset the password for ${username}? They will be signed out everywhere.`)) return;
-    try {
-        const response = await fetch(`${API_BASE}/api/admin/users/${encodeURIComponent(username)}/reset-password`, {
-            method: 'POST',
-            headers: getAdminAuthHeaders()
-        });
-        const data = await response.json();
-        if (!response.ok) { alert(data.detail || 'Could not reset the password.'); return; }
-        window.prompt(`Temporary password for ${username} (copy it and send it to them privately). They should change it after signing in:`, data.temporary_password);
-        await refreshAdminDashboardData();
-    } catch (error) {
-        alert('Could not connect to the backend.');
     }
 }
 

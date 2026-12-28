@@ -17,14 +17,14 @@
   html.dark .menu-btn { border-color: var(--border-dark, #24493a); color: var(--accent, #3ddc97); }
 
   .sidebar {
-    position: fixed; top: 0; left: 0; bottom: 0;
-    width: 280px; max-width: 85vw; height: 100%; min-height: 0;
-    z-index: 60;
-    transform: translateX(-105%);
+    position: fixed !important; top: 0 !important; left: 0 !important; bottom: 0 !important;
+    width: 280px !important; max-width: 85vw; height: 100% !important; min-height: 0;
+    z-index: 60 !important;
+    transform: translateX(-105%) !important;
     transition: transform 0.25s ease;
     box-shadow: none;
   }
-  .sidebar.open { transform: translateX(0); box-shadow: 8px 0 32px rgba(0,0,0,0.25); }
+  .sidebar.open { transform: translateX(0) !important; box-shadow: 8px 0 32px rgba(0,0,0,0.25); }
 
   .sidebar-backdrop {
     display: block; position: fixed; inset: 0; z-index: 55;
@@ -50,7 +50,7 @@
 
     function init() {
         const sidebar = document.querySelector('aside.sidebar');
-        const topbar = document.querySelector('.topbar');
+        const topbar = document.querySelector('.topbar') || document.querySelector('body > header');
         if (!sidebar || !topbar || document.getElementById('menu-btn')) return;
 
         if (!document.getElementById('mobile-nav-css')) {

@@ -4,7 +4,7 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>My Profile — DigiRaksha</title>
-<link rel="stylesheet" href="style.css"/>
+<link rel="stylesheet" href="style.css?v=20261226"/>
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet"/>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
@@ -87,15 +87,15 @@
                   style="position:absolute;right:0;bottom:0;width:36px;height:36px;background:var(--primary);border:3px solid #fff">
             <span class="material-symbols-rounded" style="font-size:18px">photo_camera</span>
           </button>
-          <div id="avatar-menu" class="hidden absolute z-20 rounded-xl shadow-xl border border-primary/10 bg-white dark:bg-[#111A16] overflow-hidden text-left"
-               style="position:absolute;top:118px;left:50%;transform:translateX(-50%);min-width:210px">
+          <div id="avatar-menu" class="absolute z-20 rounded-xl shadow-xl border border-primary/10 bg-white dark:bg-[#111A16] overflow-hidden text-left"
+               style="display:none;position:absolute;top:118px;left:50%;transform:translateX(-50%);min-width:210px;z-index:20">
             <button type="button" id="opt-camera" class="nav-link w-full" style="border-radius:0"><span class="material-symbols-rounded text-lg">photo_camera</span> Take a photo</button>
             <button type="button" id="opt-gallery" class="nav-link w-full" style="border-radius:0"><span class="material-symbols-rounded text-lg">photo_library</span> Choose from gallery</button>
             <button type="button" id="opt-remove" class="nav-link w-full text-red-400" style="border-radius:0"><span class="material-symbols-rounded text-lg">delete</span> Remove photo</button>
           </div>
         </div>
-        <input id="file-gallery" type="file" accept="image/*" class="hidden"/>
-        <input id="file-camera" type="file" accept="image/*" capture="user" class="hidden"/>
+        <input id="file-gallery" type="file" accept="image/*" style="display:none"/>
+        <input id="file-camera" type="file" accept="image/*" capture="user" style="display:none"/>
         <h3 id="profile-display-name" class="mt-4 text-lg font-black text-primary dark:text-white">—</h3>
         <p id="profile-last-updated" class="text-xs text-slate-400">Not saved yet</p>
       </div>
@@ -123,9 +123,9 @@
       <!-- Security -->
       <div class="bg-white dark:bg-[#111A16] border border-primary/8 dark:border-accent/8 rounded-2xl p-6 space-y-3">
         <h3 class="font-black text-primary dark:text-white">Account recovery</h3>
-        <p class="text-sm text-slate-500 dark:text-slate-400">Your recovery code lets you reset a forgotten password. Generating a new one cancels the old code. Use this if you never saved yours.</p>
+        <p class="text-sm text-slate-500 dark:text-slate-400">Your recovery code lets you reset a forgotten password. It is the same code every time and never changes. Keep it somewhere safe.</p>
         <button id="recovery-btn" type="button" class="w-full flex items-center justify-center gap-2 py-3 rounded-xl border border-primary/15 dark:border-accent/15 font-bold text-sm text-primary dark:text-white hover:bg-accent/10">
-          <span class="material-symbols-rounded text-lg">vpn_key</span> Generate a new recovery code
+          <span class="material-symbols-rounded text-lg">vpn_key</span> Show my recovery code
         </button>
       </div>
 
@@ -141,7 +141,7 @@
   </main>
 </div>
 
-<div id="cam-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="position:fixed;inset:0;z-index:50;align-items:center;justify-content:center;background:rgba(0,0,0,.7)">
+<div id="cam-modal" style="display:none;position:fixed;inset:0;z-index:50;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.7)">
   <div class="bg-white dark:bg-[#111A16] rounded-2xl p-4 w-full" style="max-width:420px">
     <video id="cam-video" autoplay playsinline muted style="width:100%;border-radius:12px;background:#000;transform:scaleX(-1)"></video>
     <div class="flex gap-3 mt-3">
@@ -151,9 +151,9 @@
   </div>
 </div>
 
-<script src="app.js"></script>
-<script src="vault.js"></script>
-<script src="mobile-nav.js"></script>
-<script src="profile.js"></script>
+<script src="app.js?v=20261226"></script>
+<script src="vault.js?v=20261226"></script>
+<script src="mobile-nav.js?v=20261226"></script>
+<script src="profile.js?v=20261226"></script>
 </body>
 </html>

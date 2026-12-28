@@ -135,7 +135,7 @@
 </header>
 
 <div class="flex flex-1 overflow-hidden">
-  <aside class="bg-slate-50 dark:bg-slate-900 h-screen w-64 border-r border-slate-200 dark:border-slate-800 flex flex-col sticky top-0 p-4 gap-2 shrink-0">
+  <aside class="sidebar bg-slate-50 dark:bg-slate-900 h-screen w-64 border-r border-slate-200 dark:border-slate-800 flex flex-col sticky top-0 p-4 gap-2 shrink-0">
     <div class="mb-stack-lg px-2 py-4 flex flex-col gap-2">
       <div class="flex items-center gap-3">
         <div class="w-10 h-10 rounded-lg bg-secondary/15 text-secondary flex items-center justify-center font-semibold">A</div>
@@ -174,10 +174,10 @@
     <div class="max-w-container-max mx-auto flex flex-col gap-stack-lg">
       <div id="overview" class="flex flex-col md:flex-row md:items-end justify-between gap-stack-md">
         <div class="flex flex-col gap-stack-xs">
-          <h1 class="font-h1 text-h1 text-primary">User Management</h1>
-          <p class="font-body-md text-on-surface-variant max-w-xl">Configure permissions, audit access, and manage the institutional identities within your secure vault cluster.</p>
+          <h1 id="admin-view-title" class="font-h1 text-h1 text-primary">Overview</h1>
+          <p id="admin-view-subtitle" class="font-body-md text-on-surface-variant max-w-xl"></p>
         </div>
-        <div class="w-full md:w-96">
+        <div id="admin-search-wrap" class="w-full md:w-96">
           <div class="relative group">
             <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline group-focus-within:text-secondary transition-colors">search</span>
             <input id="admin-user-search" class="w-full pl-10 pr-4 py-3 bg-white border border-outline-variant focus:border-secondary focus:ring-1 focus:ring-secondary/20 transition-all outline-none rounded-none font-body-md" placeholder="Search by name, email, or ID..." type="text"/>
@@ -269,7 +269,7 @@
               <tr class="bg-surface-container-lowest text-outline-variant uppercase text-[10px] font-bold tracking-[0.2em] border-b border-outline-variant">
                 <th class="px-6 py-4">Name</th>
                 <th class="px-6 py-4">Email</th>
-                <th class="px-6 py-4">Security Key</th>
+                <th class="px-6 py-4">User ID</th>
                 <th class="px-6 py-4">Account Created</th>
                 <th class="px-6 py-4 text-right">Actions</th>
               </tr>
@@ -315,7 +315,8 @@
   </main>
 </div>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261226"></script>
+<script src="mobile-nav.js?v=20261226"></script>
 <script>
   document.addEventListener('DOMContentLoaded', initAdminDashboard);
 </script>

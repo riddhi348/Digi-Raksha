@@ -73,6 +73,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "same-origin")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    else:
+        response.headers.setdefault("Cache-Control", "no-cache")  # revalidate (ETag) so new deploys show up at once
     return response
 
 
@@ -188,6 +190,7 @@ def init_db():
         password_hash TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         recovery_hash TEXT,
+        recovery_enc TEXT,
         full_name TEXT NOT NULL DEFAULT '',
         phone TEXT NOT NULL DEFAULT '',
         dob TEXT NOT NULL DEFAULT '',
@@ -240,7 +243,7 @@ def init_db():
     """)
     # migrate databases created by older versions
     existing = {r["name"] for r in db.execute("PRAGMA table_info(users)").fetchall()}
-    for col, ddl in [("recovery_hash", "TEXT"), ("full_name", "TEXT NOT NULL DEFAULT ''"),
+    for col, ddl in [("recovery_hash", "TEXT"), ("recovery_enc", "TEXT"), ("full_name", "TEXT NOT NULL DEFAULT ''"),
                      ("phone", "TEXT NOT NULL DEFAULT ''"), ("dob", "TEXT NOT NULL DEFAULT ''"),
                      ("address", "TEXT NOT NULL DEFAULT ''"), ("avatar", "TEXT NOT NULL DEFAULT ''"),
                      ("profile_updated_at", "INTEGER")]:
@@ -396,9 +399,8 @@ def register(body: Credentials):
     db = get_db()
     try:
         db.execute(
-            "INSERT INTO users (username, password_hash, created_at, recovery_hash) VALUES (?, ?, ?, ?)",
-            (username, hash_password(body.password), now(),
-             hash_password(normalize_recovery_code(recovery_code), iterations=100_000)),
+            "INSERT INTO users (username, password_hash, created_at, recovery_enc) VALUES (?, ?, ?, ?)",
+            (username, hash_password(body.password), now(), enc_text(recovery_code)),
         )
         db.commit()
     except sqlite3.IntegrityError:
@@ -429,7 +431,7 @@ def login(body: Credentials, request: Request):
 
 @app.post("/api/forgot-password")
 def forgot_password(body: PasswordReset, request: Request):
-    """Reset a password using the one-time recovery code shown at signup. No email/SMS needed."""
+    """Reset a password using the user's permanent recovery code. No email/SMS needed."""
     username = body.username.strip().lower()
     key = _fail_key(request, "reset:" + username)
     check_lockout(key)
@@ -437,37 +439,37 @@ def forgot_password(body: PasswordReset, request: Request):
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     db = get_db()
     try:
-        row = db.execute("SELECT id, recovery_hash FROM users WHERE username = ?", (username,)).fetchone()
-        code = normalize_recovery_code(body.recovery_code)
-        ok = bool(row and row["recovery_hash"] and verify_password(code, row["recovery_hash"]))
+        row = db.execute("SELECT id, recovery_enc FROM users WHERE username = ?", (username,)).fetchone()
+        ok = False
+        if row and row["recovery_enc"]:
+            stored = normalize_recovery_code(dec_text(row["recovery_enc"]))
+            ok = hmac.compare_digest(stored, normalize_recovery_code(body.recovery_code))
         if not ok:
             record_failure(key)
             raise HTTPException(status_code=400, detail="Email or recovery code is incorrect")
         _failures.pop(key, None)
-        fresh_code = new_recovery_code()  # each code works once
-        db.execute(
-            "UPDATE users SET password_hash = ?, recovery_hash = ? WHERE id = ?",
-            (hash_password(body.new_password),
-             hash_password(normalize_recovery_code(fresh_code), iterations=100_000), row["id"]),
-        )
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), row["id"]))
         db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
         db.commit()
     finally:
         db.close()
-    return {"message": "Password changed", "recovery_code": fresh_code}
+    return {"message": "Password changed"}
 
 
 @app.post("/api/account/recovery-code")
-def regenerate_recovery_code(body: AccountDelete, user: CurrentUser = Depends(require_user)):
+def show_recovery_code(body: AccountDelete, user: CurrentUser = Depends(require_user)):
+    """Show the user's one permanent recovery code (needs the password). Creates it once for older accounts."""
     db = get_db()
     try:
-        row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
+        row = db.execute("SELECT password_hash, recovery_enc FROM users WHERE id = ?", (user.id,)).fetchone()
         if not row or not verify_password(body.password, row["password_hash"]):
             raise HTTPException(status_code=403, detail="Incorrect password")
-        code = new_recovery_code()
-        db.execute("UPDATE users SET recovery_hash = ? WHERE id = ?",
-                   (hash_password(normalize_recovery_code(code), iterations=100_000), user.id))
-        db.commit()
+        if row["recovery_enc"]:
+            code = dec_text(row["recovery_enc"])
+        else:
+            code = new_recovery_code()
+            db.execute("UPDATE users SET recovery_enc = ? WHERE id = ?", (enc_text(code), user.id))
+            db.commit()
     finally:
         db.close()
     return {"recovery_code": code}
@@ -898,24 +900,6 @@ def admin_delete_user(username: str, session=Depends(require_admin_session)):
     db.close()
     append_admin_audit("delete_user", session["username"], username)
     return {"message": "User deleted successfully"}
-
-
-@app.post("/api/admin/users/{username}/reset-password")
-def admin_reset_password(username: str, session=Depends(require_admin_session)):
-    """For users who lost both their password and recovery code. Returns a temporary password."""
-    db = get_db()
-    row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
-    if not row:
-        db.close()
-        append_admin_audit("reset_password", session["username"], username, status="failed")
-        raise HTTPException(status_code=404, detail="User not found")
-    temp = secrets.token_urlsafe(9)
-    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(temp), row["id"]))
-    db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
-    db.commit()
-    db.close()
-    append_admin_audit("reset_password", session["username"], username)
-    return {"temporary_password": temp}
 
 
 @app.get("/api/admin/logs")

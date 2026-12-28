@@ -5,7 +5,7 @@ Everything sensitive is encrypted on the server before it is stored.
 
 ## Features
 - Sign up / sign in (passwords hashed with PBKDF2, login rate-limited)
-- **Forgot password without email/SMS**: a one-time *recovery code* is shown at signup (and can be regenerated from the profile page). Admins can also issue a temporary password.
+- **Forgot password without email/SMS**: a one-time *recovery code* is shown at signup that never changes (users can view it again on the profile page after entering their password). It is free and fully automatic; the admin cannot see it.
 - **Profile** with photo (gallery or camera), stored on the server
 - Mobile friendly: sidebar becomes a burger-menu drawer
 - **Documents & medical reports**: real file upload, view, download, delete (files encrypted at rest)

@@ -96,27 +96,30 @@ def test_admin_and_lockout_and_static():
     assert c.get("/digiraksha.db").status_code == 404
 
 
-def test_forgot_password_with_recovery_code():
+def test_forgot_password_with_permanent_recovery_code():
     h = signup("f@example.com")
     code = CODES["f@example.com"]
     new = {"username": "f@example.com", "recovery_code": code, "new_password": "brand-new-pass"}
-    # wrong code / unknown user give the same error
     assert c.post("/api/forgot-password", json={**new, "recovery_code": "AAAA-BBBB-CCCC-DDDD"}).status_code == 400
     assert c.post("/api/forgot-password", json={**new, "username": "nobody@example.com"}).status_code == 400
     assert c.post("/api/forgot-password", json={**new, "new_password": "short"}).status_code == 400
-    # works (case/dash insensitive), kills old sessions, rotates code
+    # works (case/dash insensitive) and kills old sessions
     r = c.post("/api/forgot-password", json={**new, "recovery_code": code.lower().replace("-", " ")})
-    assert r.status_code == 200 and r.json()["recovery_code"] != code
+    assert r.status_code == 200 and "recovery_code" not in r.json()
     assert c.get("/api/stats", headers=h).status_code == 401
     assert c.post("/api/login", json={"username": "f@example.com", "password": "password123"}).status_code == 401
-    assert c.post("/api/login", json={"username": "f@example.com", "password": "brand-new-pass"}).status_code == 200
-    # old code is now dead
-    assert c.post("/api/forgot-password", json=new).status_code == 400
-    # regenerate while logged in
-    h2 = {"Authorization": "Bearer " + c.post("/api/login", json={"username": "f@example.com", "password": "brand-new-pass"}).json()["token"]}
+    # the code does NOT change: it still works the next time
+    assert c.post("/api/forgot-password", json={**new, "new_password": "another-pass-1"}).status_code == 200
+    h2 = {"Authorization": "Bearer " + c.post("/api/login", json={"username": "f@example.com", "password": "another-pass-1"}).json()["token"]}
     assert c.post("/api/account/recovery-code", headers=h2, json={"password": "wrong"}).status_code == 403
-    fresh = c.post("/api/account/recovery-code", headers=h2, json={"password": "brand-new-pass"}).json()["recovery_code"]
-    assert c.post("/api/forgot-password", json={**new, "recovery_code": fresh, "new_password": "another-pass-1"}).status_code == 200
+    assert c.post("/api/account/recovery-code", headers=h2, json={"password": "another-pass-1"}).json()["recovery_code"] == code
+
+
+def test_legacy_account_gets_one_code_then_it_is_stable():
+    h = signup("legacy@example.com")
+    db = backend.get_db(); db.execute("update users set recovery_enc = NULL where username='legacy@example.com'"); db.commit()
+    first = c.post("/api/account/recovery-code", headers=h, json={"password": "password123"}).json()["recovery_code"]
+    assert c.post("/api/account/recovery-code", headers=h, json={"password": "password123"}).json()["recovery_code"] == first
 
 
 def test_profile_and_avatar():
@@ -133,11 +136,12 @@ def test_profile_and_avatar():
     assert c.get("/api/profile").status_code == 401
 
 
-def test_admin_reset_password():
+def test_admin_cannot_see_recovery_codes_or_user_data():
     signup("r@example.com")
-    t = c.post("/api/admin/login", json={"username": "admin", "password": "adminpass-test"}).json()["token"]
-    h = {"Authorization": "Bearer " + t}
-    assert c.post("/api/admin/users/ghost@example.com/reset-password", headers=h).status_code == 404
-    assert c.post("/api/admin/users/r@example.com/reset-password").status_code == 401
-    temp = c.post("/api/admin/users/r@example.com/reset-password", headers=h).json()["temporary_password"]
-    assert c.post("/api/login", json={"username": "r@example.com", "password": temp}).status_code == 200
+    t_ = c.post("/api/admin/login", json={"username": "admin", "password": "adminpass-test"}).json()["token"]
+    h = {"Authorization": "Bearer " + t_}
+    assert c.get("/api/admin/users/r@example.com/recovery-code", headers=h).status_code in (404, 405)
+    users = c.get("/api/admin/users", headers=h).json()
+    assert set(users[0].keys()) == {"id", "username", "created_at"}
+    for path in ("/api/documents", "/api/notes", "/api/credentials", "/api/medical", "/api/profile"):
+        assert c.get(path, headers=h).status_code == 401  # admin token cannot read user data

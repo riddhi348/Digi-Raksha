@@ -72,13 +72,13 @@
             return toast('Camera permission was denied or no camera was found', true);
         }
         $('cam-video').srcObject = stream;
-        $('cam-modal').classList.remove('hidden');
+        $('cam-modal').style.display = 'flex';
     }
     function closeWebcam() {
         if (stream) stream.getTracks().forEach(t => t.stop());
         stream = null;
         $('cam-video').srcObject = null;
-        $('cam-modal').classList.add('hidden');
+        $('cam-modal').style.display = 'none';
     }
 
     async function init() {
@@ -88,16 +88,16 @@
         render();
 
         const menu = $('avatar-menu');
-        $('avatar-btn').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); });
-        document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.classList.add('hidden'); });
-        $('opt-gallery').addEventListener('click', () => { menu.classList.add('hidden'); $('file-gallery').click(); });
+        $('avatar-btn').addEventListener('click', (e) => { e.stopPropagation(); menu.style.display = menu.style.display === 'block' ? 'none' : 'block'; });
+        document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.style.display = 'none'; });
+        $('opt-gallery').addEventListener('click', () => { menu.style.display = 'none'; $('file-gallery').click(); });
         $('opt-camera').addEventListener('click', () => {
-            menu.classList.add('hidden');
+            menu.style.display = 'none';
             if (window.matchMedia('(pointer: coarse)').matches) $('file-camera').click();  // phone/tablet camera app
             else openWebcam();                                                              // laptop webcam
         });
         $('opt-remove').addEventListener('click', async () => {
-            menu.classList.add('hidden');
+            menu.style.display = 'none';
             try { await vaultApi('/profile/avatar', { method: 'DELETE' }); profile.avatar = ''; render(); toast('Photo removed'); }
             catch (e) { toast(e.message, true); }
         });
@@ -121,11 +121,11 @@
         });
 
         $('recovery-btn').addEventListener('click', async () => {
-            const password = window.prompt('Enter your password to generate a new recovery code.\nThe old code will stop working:');
+            const password = window.prompt('Enter your password to see your recovery code:');
             if (!password) return;
             try {
                 const { recovery_code } = await vaultApi('/account/recovery-code', { method: 'POST', json: { password } });
-                showRecoveryCodeModal(recovery_code, null, 'Your new recovery code');
+                showRecoveryCodeModal(recovery_code, null, 'Your recovery code');
             } catch (err) { toast(err.message, true); }
         });
     }
